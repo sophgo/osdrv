@@ -949,7 +949,6 @@ void axi_mon_init(struct cvi_mon_device *ndev)
 {
 	int i;
 	struct platform_device *pdev = to_platform_device(ndev->dev);
-	char irq_name[MON_NAME_LEN + 4];
 
 	pr_info("[CV84X6 MON] Initializing %d AXI Monitor instances\n",
 		(int)MON_INST_COUNT);
@@ -990,35 +989,45 @@ void axi_mon_init(struct cvi_mon_device *ndev)
 
 		/* Get IRQs from DTS by name (DTS uses lowercase) */
 		strncpy(name_lower, inst->name, sizeof(name_lower) - 1);
+		name_lower[sizeof(name_lower) - 1] = '\0';
 		for (j = 0; name_lower[j]; j++)
 			name_lower[j] = tolower(name_lower[j]);
 
-		snprintf(irq_name, sizeof(irq_name), "%s_wr", name_lower);
-		inst->irq_wr = platform_get_irq_byname(pdev, irq_name);
+		/*
+		 * Build the IRQ names in per-instance buffers so the pointers
+		 * handed to devm_request_irq() remain valid for the lifetime of
+		 * the irqaction (i.e. as long as the module is loaded). A stack
+		 * buffer would dangle after this function returns and crash any
+		 * later reader of /proc/interrupts.
+		 */
+		snprintf(inst->irq_wr_name, sizeof(inst->irq_wr_name),
+			 "%s_wr", name_lower);
+		inst->irq_wr = platform_get_irq_byname(pdev, inst->irq_wr_name);
 		if (inst->irq_wr >= 0) {
 			int ret;
 
 			ret = devm_request_irq(ndev->dev, inst->irq_wr,
 					       axi_mon_irq_handler, 0,
-					       irq_name, inst);
+					       inst->irq_wr_name, inst);
 			if (ret) {
 				pr_warn("  %s: IRQ %s request failed (%d)\n",
-					inst->name, irq_name, ret);
+					inst->name, inst->irq_wr_name, ret);
 				inst->irq_wr = -1;
 			}
 		}
 
-		snprintf(irq_name, sizeof(irq_name), "%s_rd", name_lower);
-		inst->irq_rd = platform_get_irq_byname(pdev, irq_name);
+		snprintf(inst->irq_rd_name, sizeof(inst->irq_rd_name),
+			 "%s_rd", name_lower);
+		inst->irq_rd = platform_get_irq_byname(pdev, inst->irq_rd_name);
 		if (inst->irq_rd >= 0) {
 			int ret;
 
 			ret = devm_request_irq(ndev->dev, inst->irq_rd,
 					       axi_mon_irq_handler, 0,
-					       irq_name, inst);
+					       inst->irq_rd_name, inst);
 			if (ret) {
 				pr_warn("  %s: IRQ %s request failed (%d)\n",
-					inst->name, irq_name, ret);
+					inst->name, inst->irq_rd_name, ret);
 				inst->irq_rd = -1;
 			}
 		}

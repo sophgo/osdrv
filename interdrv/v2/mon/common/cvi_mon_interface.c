@@ -72,10 +72,10 @@ struct cvi_mon_bw_info {
 
 #define TASK_LIST_MAX 100
 #define DONE_LIST_MAX 1000
-#ifndef CONFIG_ARCH_CV186X
-#define MON_PRC_NAME "cvitek/mon"
-#else
+#if defined(CONFIG_ARCH_CV186X) || defined(CONFIG_CHIP_CPU_CV84X6)
 #define MON_PRC_NAME "mon"
+#else
+#define MON_PRC_NAME "cvitek/mon"
 #endif
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0))
@@ -186,11 +186,18 @@ static ssize_t cvi_mon_bw_proc_write(struct file *file, const char __user *user_
 	} else {
 		axi_mon_stop_all();
 
-#if !defined(CONFIG_CHIP_CPU_CV84X6)
-		/* soph: accumulative mode, read final cumulative values */
+		/*
+		 * Final sample: latch the counters of the last partial window
+		 * (between the last hrtimer fire and stop) and accumulate them.
+		 * On CV84X6 the hrtimer already did periodic snapshots, but
+		 * without this final grab that tail window is lost and, if
+		 * profiling ran shorter than one window, info->count stays 0 and
+		 * axi_mon_dump() prints nothing. Doing it on all platforms
+		 * guarantees at least one sample (count > 0).
+		 */
 		axi_mon_snapshot_all();
 		axi_mon_get_info_all(0);
-#endif
+
 		axi_mon_dump();
 		axi_mon_reset_all();
 		pr_err("bandwidth profiling is ended\n");

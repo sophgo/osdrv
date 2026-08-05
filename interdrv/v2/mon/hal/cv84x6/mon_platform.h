@@ -112,6 +112,13 @@ struct aximon_instance {
 	phys_addr_t paddr;		/* Physical base address */
 	int irq_wr;			/* Write channel IRQ */
 	int irq_rd;			/* Read channel IRQ */
+	/*
+	 * Persistent IRQ name buffers. Must outlive the irqaction->name
+	 * pointer stored by devm_request_irq(); a stack buffer would dangle
+	 * after axi_mon_init() returns and crash readers of /proc/interrupts.
+	 */
+	char irq_wr_name[MON_NAME_LEN + 4];
+	char irq_rd_name[MON_NAME_LEN + 4];
 	uint32_t axi_clk;		/* AXI clock frequency in MHz */
 	bool has_his;			/* Support latency histogram */
 	bool no_irq;			/* No IRQ in DTS (VO/TPU monitors) */
