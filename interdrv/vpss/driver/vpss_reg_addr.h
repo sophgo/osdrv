@@ -1,0 +1,250 @@
+#ifndef __VPSS_REG_ADDR_H__
+#define __VPSS_REG_ADDR_H__
+
+/*
+ * cv190x VPSS register offsets (offset-only).
+ *
+ * Unlike the old scaler_reg.h, these macros carry NO base address and NO
+ * instance-select. Each vpss_core already owns its per-core register window
+ * (core->reg_base points at that core's block: core0 -> vpss0+0,
+ *  core1 -> vpss0+0x10000, core2 -> vpss2+0). Register access is therefore:
+ *
+ *      osal_io_write(core->reg_base + REG_SCL_XXX, val);
+ *
+ * Sub-index params that are NOT the instance (gop layer ow index, cover index,
+ * border-vpp index, fontbox index, LUT index) are kept.
+ */
+
+#define REG_TOP_OFFSET   0x0
+#define REG_CMDQ_OFFSET  0x1000
+#define REG_IMG_OFFSET   0x1400
+#define REG_CORE_OFFSET  0x1800
+#define REG_GOP0_OFFSET  0x1E00
+#define REG_GOP1_OFFSET  0x2000
+#define REG_ODMA_OFFSET  0x2400
+
+#define REG_SCL_TOP_BASE   (REG_TOP_OFFSET)
+#define REG_SCL_CMDQ_BASE  (REG_CMDQ_OFFSET)
+#define REG_SCL_IMG_BASE   (REG_IMG_OFFSET)
+#define REG_SCL_CORE_BASE  (REG_CORE_OFFSET)
+#define REG_SCL_GOP0_BASE  (REG_GOP0_OFFSET)
+#define REG_SCL_GOP1_BASE  (REG_GOP1_OFFSET)
+#define REG_SCL_ODMA_BASE  (REG_ODMA_OFFSET)
+
+// ============== TOP ============== //
+#define REG_SCL_TOP_CFG0          (REG_SCL_TOP_BASE + 0x00)
+#define REG_SCL_TOP_CFG1          (REG_SCL_TOP_BASE + 0x04)
+#define REG_SCL_TOP_AXI           (REG_SCL_TOP_BASE + 0x08)
+#define REG_SCL_TOP_SHD           (REG_SCL_TOP_BASE + 0x10)
+#define REG_SCL_TOP_DUMMY         (REG_SCL_TOP_BASE + 0x14)  //save coef
+#define REG_SCL_TOP_RO_DUMMY      (REG_SCL_TOP_BASE + 0x18)
+#define REG_SCL_TOP_SB_CBAR       (REG_SCL_TOP_BASE + 0x1C)
+#define REG_SCL_TOP_INTR_MASK     (REG_SCL_TOP_BASE + 0x30)
+#define REG_SCL_TOP_INTR_STATUS   (REG_SCL_TOP_BASE + 0x34)
+#define REG_SCL_TOP_INTR_ENABLE   (REG_SCL_TOP_BASE + 0x38)
+#define REG_SCL_TOP_TRIG_NUM      (REG_SCL_TOP_BASE + 0x3C)
+#define REG_SCL_TOP_IMG_CTRL      (REG_SCL_TOP_BASE + 0x40)
+#define REG_SCL_TOP_CMDQ_START    (REG_SCL_TOP_BASE + 0x44)
+#define REG_SCL_TOP_CMDQ_STOP     (REG_SCL_TOP_BASE + 0x48)
+#define REG_SCL_TOP_PG            (REG_SCL_TOP_BASE + 0x4C)
+#define REG_SCL_TOP_SC_074        (REG_SCL_TOP_BASE + 0x74)
+#define REG_SCL_TOP_SC_078        (REG_SCL_TOP_BASE + 0x78)
+#define REG_SCL_TOP_SRC_SHARE     (REG_SCL_TOP_BASE + 0xcc)
+#define REG_SCL_TOP_STITCHING_PATH (REG_SCL_TOP_BASE + 0xc8)
+#define REG_SCL_TOP_FBD_HIGNDDR   (REG_SCL_TOP_BASE + 0xd0)
+
+// ============== IMG ============== //
+#define REG_SCL_IMG_CFG           (REG_SCL_IMG_BASE + 0x00)
+#define REG_SCL_IMG_OFFSET        (REG_SCL_IMG_BASE + 0x04)
+#define REG_SCL_IMG_SIZE          (REG_SCL_IMG_BASE + 0x08)
+#define REG_SCL_IMG_PITCH_Y       (REG_SCL_IMG_BASE + 0x0C)
+#define REG_SCL_IMG_PITCH_C       (REG_SCL_IMG_BASE + 0x10)
+#define REG_SCL_IMG_SHD           (REG_SCL_IMG_BASE + 0x14)
+#define REG_SCL_IMG_RO_DUMMY      (REG_SCL_IMG_BASE + 0x18)
+#define REG_SCL_IMG_DUMMY0        (REG_SCL_IMG_BASE + 0x1C)
+#define REG_SCL_IMG_DUMMY1        (REG_SCL_IMG_BASE + 0x20)
+#define REG_SCL_IMG_ADDR0_L       (REG_SCL_IMG_BASE + 0x24)
+#define REG_SCL_IMG_ADDR0_H       (REG_SCL_IMG_BASE + 0x28)
+#define REG_SCL_IMG_ADDR1_L       (REG_SCL_IMG_BASE + 0x2C)
+#define REG_SCL_IMG_ADDR1_H       (REG_SCL_IMG_BASE + 0x30)
+#define REG_SCL_IMG_ADDR2_L       (REG_SCL_IMG_BASE + 0x34)
+#define REG_SCL_IMG_ADDR2_H       (REG_SCL_IMG_BASE + 0x38)
+#define REG_SCL_IMG_CSC_COEF0     (REG_SCL_IMG_BASE + 0x40)
+#define REG_SCL_IMG_CSC_COEF1     (REG_SCL_IMG_BASE + 0x44)
+#define REG_SCL_IMG_CSC_COEF2     (REG_SCL_IMG_BASE + 0x48)
+#define REG_SCL_IMG_CSC_COEF3     (REG_SCL_IMG_BASE + 0x4C)
+#define REG_SCL_IMG_CSC_COEF4     (REG_SCL_IMG_BASE + 0x50)
+#define REG_SCL_IMG_CSC_COEF5     (REG_SCL_IMG_BASE + 0x54)
+#define REG_SCL_IMG_CSC_SUB       (REG_SCL_IMG_BASE + 0x58)
+#define REG_SCL_IMG_CSC_ADD       (REG_SCL_IMG_BASE + 0x5C)
+#define REG_SCL_IMG_FIFO_THR      (REG_SCL_IMG_BASE + 0x60)
+#define REG_SCL_IMG_OUTSTANDING   (REG_SCL_IMG_BASE + 0x64)
+#define REG_SCL_IMG_DBG           (REG_SCL_IMG_BASE + 0x68)
+#define REG_SCL_IMG_AXI_ST        (REG_SCL_IMG_BASE + 0x70)
+#define REG_SCL_IMG_BW_LIMIT      (REG_SCL_IMG_BASE + 0x74)
+#define REG_SCL_IMG_CATCH         (REG_SCL_IMG_BASE + 0x80)
+#define REG_SCL_IMG_CHECKSUM0     (REG_SCL_IMG_BASE + 0x84)
+#define REG_SCL_IMG_CHECKSUM1     (REG_SCL_IMG_BASE + 0x88)
+#define REG_SCL_IMG_SB_REG_CTRL   (REG_SCL_IMG_BASE + 0x90)
+#define REG_SCL_IMG_SB_REG_C_STAT (REG_SCL_IMG_BASE + 0x94)
+#define REG_SCL_IMG_SB_REG_Y_STAT (REG_SCL_IMG_BASE + 0x98)
+#define REG_SCL_IMG_DUP2FANCY     (REG_SCL_IMG_BASE + 0x9c)
+
+// ============== SCL CORE ============== //
+#define REG_SCL_CFG            (REG_SCL_CORE_BASE + 0x00)
+#define REG_SCL_SHD            (REG_SCL_CORE_BASE + 0x04)
+#define REG_SCL_STATUS        (REG_SCL_CORE_BASE + 0x08)
+#define REG_SCL_SRC_SIZE      (REG_SCL_CORE_BASE + 0x0c)
+#define REG_SCL_CROP_OFFSET   (REG_SCL_CORE_BASE + 0x10)
+#define REG_SCL_CROP_SIZE     (REG_SCL_CORE_BASE + 0x14)
+#define REG_SCL_CORE_CFG      (REG_SCL_CORE_BASE + 0x40)
+#define REG_SCL_2TAP_CFG      (REG_SCL_CORE_BASE + 0x44)
+#define REG_SCL_2TAP_NOR      (REG_SCL_CORE_BASE + 0x48)
+#define REG_SCL_2TAP_DBG      (REG_SCL_CORE_BASE + 0x4c)
+#define REG_SCL_CHECKSUM0     (REG_SCL_CORE_BASE + 0x90)
+#define REG_SCL_CHECKSUM1     (REG_SCL_CORE_BASE + 0x94)
+#define REG_SCL_CHECKSUM2     (REG_SCL_CORE_BASE + 0x98)
+#define REG_SCL_CHECKSUM3     (REG_SCL_CORE_BASE + 0x9c)
+#define REG_SCL_COEF0         (REG_SCL_CORE_BASE + 0x118)
+#define REG_SCL_COEF1         (REG_SCL_CORE_BASE + 0x11C)
+#define REG_SCL_COEF2         (REG_SCL_CORE_BASE + 0x120)
+#define REG_SCL_COEF3         (REG_SCL_CORE_BASE + 0x124)
+#define REG_SCL_COEF4         (REG_SCL_CORE_BASE + 0x128)
+#define REG_SCL_COEF5         (REG_SCL_CORE_BASE + 0x12C)
+#define REG_SCL_COEF6         (REG_SCL_CORE_BASE + 0x130)
+#define REG_SCL_SC_CFG        (REG_SCL_CORE_BASE + 0x134)
+#define REG_SCL_SC_H_CFG      (REG_SCL_CORE_BASE + 0x138)
+#define REG_SCL_SC_V_CFG      (REG_SCL_CORE_BASE + 0x13C)
+#define REG_SCL_OUT_SIZE      (REG_SCL_CORE_BASE + 0x140)
+#define REG_SCL_SC_H_INI_PH   (REG_SCL_CORE_BASE + 0x148)
+#define REG_SCL_SC_V_INI_PH   (REG_SCL_CORE_BASE + 0x14c)
+
+// CIRCLE
+#define REG_SCL_CIR_CFG       (REG_SCL_CORE_BASE + 0x200)
+#define REG_SCL_CIR_CENTER_X  (REG_SCL_CORE_BASE + 0x204)
+#define REG_SCL_CIR_CENTER_Y  (REG_SCL_CORE_BASE + 0x208)
+#define REG_SCL_CIR_RADIUS    (REG_SCL_CORE_BASE + 0x20C)
+#define REG_SCL_CIR_SIZE      (REG_SCL_CORE_BASE + 0x210)
+#define REG_SCL_CIR_OFFSET    (REG_SCL_CORE_BASE + 0x214)
+#define REG_SCL_CIR_COLOR     (REG_SCL_CORE_BASE + 0x218)
+
+// COVER (y = cover index)
+#define REG_SCL_COVER_CFG(y)   (REG_SCL_CORE_BASE + 0x280 + 0xc * (y))
+#define REG_SCL_COVER_SIZE(y)  (REG_SCL_CORE_BASE + 0x284 + 0xc * (y))
+#define REG_SCL_COVER_COLOR(y) (REG_SCL_CORE_BASE + 0x288 + 0xc * (y))
+
+// Privacy mask
+#define REG_SCL_PRI_CFG        (REG_SCL_CORE_BASE + 0x300)
+#define REG_SCL_PRI_START      (REG_SCL_CORE_BASE + 0x304)
+#define REG_SCL_PRI_END        (REG_SCL_CORE_BASE + 0x308)
+#define REG_SCL_PRI_ALPHA      (REG_SCL_CORE_BASE + 0x30C)
+#define REG_SCL_PRI_MAP_ADDR_L (REG_SCL_CORE_BASE + 0x310)
+#define REG_SCL_PRI_MAP_ADDR_H (REG_SCL_CORE_BASE + 0x314)
+#define REG_SCL_PRI_MAP_AXI_CFG (REG_SCL_CORE_BASE + 0x318)
+#define REG_SCL_PRI_GRID_CFG   (REG_SCL_CORE_BASE + 0x31C)
+#define REG_SCL_PRI_DBG        (REG_SCL_CORE_BASE + 0x320)
+
+// border vpp (y = border index)
+#define REG_SCL_BORDER_VPP_OFFSET (0x14)
+#define REG_SCL_BORDER_VPP_CFG(y)  (REG_SCL_CORE_BASE + 0x324 + REG_SCL_BORDER_VPP_OFFSET * (y))
+#define REG_SCL_BORDER_VPP_INX(y)  (REG_SCL_CORE_BASE + 0x328 + REG_SCL_BORDER_VPP_OFFSET * (y))
+#define REG_SCL_BORDER_VPP_INY(y)  (REG_SCL_CORE_BASE + 0x32c + REG_SCL_BORDER_VPP_OFFSET * (y))
+#define REG_SCL_BORDER_VPP_OUTX(y) (REG_SCL_CORE_BASE + 0x330 + REG_SCL_BORDER_VPP_OFFSET * (y))
+#define REG_SCL_BORDER_VPP_OUTY(y) (REG_SCL_CORE_BASE + 0x334 + REG_SCL_BORDER_VPP_OFFSET * (y))
+
+// BORDER
+#define REG_SCL_BORDER_CFG    (REG_SCL_CORE_BASE + 0x80)
+#define REG_SCL_BORDER_OFFSET (REG_SCL_CORE_BASE + 0x84)
+
+// GOP0 (y = ow / fontbox / lut index)
+#define REG_SCL_GOP0_FMT(y)          (REG_SCL_GOP0_BASE + 0x20*(y) + 0x00)
+#define REG_SCL_GOP0_H_RANGE(y)      (REG_SCL_GOP0_BASE + 0x20*(y) + 0x04)
+#define REG_SCL_GOP0_V_RANGE(y)      (REG_SCL_GOP0_BASE + 0x20*(y) + 0x08)
+#define REG_SCL_GOP0_ADDR_L(y)       (REG_SCL_GOP0_BASE + 0x20*(y) + 0x0c)
+#define REG_SCL_GOP0_ADDR_H(y)       (REG_SCL_GOP0_BASE + 0x20*(y) + 0x10)
+#define REG_SCL_GOP0_CROP_PITCH(y)   (REG_SCL_GOP0_BASE + 0x20*(y) + 0x14)
+#define REG_SCL_GOP0_SIZE(y)         (REG_SCL_GOP0_BASE + 0x20*(y) + 0x18)
+#define REG_SCL_GOP0_CFG             (REG_SCL_GOP0_BASE + 0x100)
+#define REG_SCL_GOP0_256LUT0         (REG_SCL_GOP0_BASE + 0x104)
+#define REG_SCL_GOP0_256LUT1         (REG_SCL_GOP0_BASE + 0x108)
+#define REG_SCL_GOP0_COLORKEY        (REG_SCL_GOP0_BASE + 0x10c)
+#define REG_SCL_GOP0_FONTCOLOR       (REG_SCL_GOP0_BASE + 0x110)
+#define REG_SCL_GOP0_FONTCOLOR_INV   (REG_SCL_GOP0_BASE + 0x118)
+#define REG_SCL_GOP0_BUSY            (REG_SCL_GOP0_BASE + 0x11c)
+#define REG_SCL_GOP0_FONTBOX_CTRL    (REG_SCL_GOP0_BASE + 0x120)
+#define REG_SCL_GOP0_FONTBOX_CFG(y)  (REG_SCL_GOP0_BASE + 0x10*(y) + 0x124)
+#define REG_SCL_GOP0_FONTBOX_INIT(y) (REG_SCL_GOP0_BASE + 0x10*(y) + 0x128)
+#define REG_SCL_GOP0_FONTBOX_REC(y)  (REG_SCL_GOP0_BASE + 0x10*(y) + 0x12c)
+#define REG_SCL_GOP0_BW_LIMIT        (REG_SCL_GOP0_BASE + 0x140)
+#define REG_SCL_GOP0_LV2             (REG_SCL_GOP0_BASE + 0x144)
+#define REG_SCL_GOP0_LV2_PARA        (REG_SCL_GOP0_BASE + 0x148)
+#define REG_SCL_GOP0_DEC_CTRL        (REG_SCL_GOP0_BASE + 0x150)
+#define REG_SCL_GOP0_DEC_DEBUG       (REG_SCL_GOP0_BASE + 0x154)
+#define REG_SCL_GOP0_16LUT(y)        (REG_SCL_GOP0_BASE + 0x2*(y) + 0x160)
+
+// GOP1 (y = ow / fontbox / lut index)
+#define REG_SCL_GOP1_FMT(y)          (REG_SCL_GOP1_BASE + 0x20*(y) + 0x00)
+#define REG_SCL_GOP1_H_RANGE(y)      (REG_SCL_GOP1_BASE + 0x20*(y) + 0x04)
+#define REG_SCL_GOP1_V_RANGE(y)      (REG_SCL_GOP1_BASE + 0x20*(y) + 0x08)
+#define REG_SCL_GOP1_ADDR_L(y)       (REG_SCL_GOP1_BASE + 0x20*(y) + 0x0c)
+#define REG_SCL_GOP1_ADDR_H(y)       (REG_SCL_GOP1_BASE + 0x20*(y) + 0x10)
+#define REG_SCL_GOP1_CROP_PITCH(y)   (REG_SCL_GOP1_BASE + 0x20*(y) + 0x14)
+#define REG_SCL_GOP1_SIZE(y)         (REG_SCL_GOP1_BASE + 0x20*(y) + 0x18)
+#define REG_SCL_GOP1_CFG             (REG_SCL_GOP1_BASE + 0x100)
+#define REG_SCL_GOP1_256LUT0         (REG_SCL_GOP1_BASE + 0x104)
+#define REG_SCL_GOP1_256LUT1         (REG_SCL_GOP1_BASE + 0x108)
+#define REG_SCL_GOP1_COLORKEY        (REG_SCL_GOP1_BASE + 0x10c)
+#define REG_SCL_GOP1_FONTCOLOR       (REG_SCL_GOP1_BASE + 0x110)
+#define REG_SCL_GOP1_FONTCOLOR_INV   (REG_SCL_GOP1_BASE + 0x118)
+#define REG_SCL_GOP1_BUSY            (REG_SCL_GOP1_BASE + 0x11c)
+#define REG_SCL_GOP1_FONTBOX_CTRL    (REG_SCL_GOP1_BASE + 0x120)
+#define REG_SCL_GOP1_FONTBOX_CFG(y)  (REG_SCL_GOP1_BASE + 0x10*(y) + 0x124)
+#define REG_SCL_GOP1_FONTBOX_INIT(y) (REG_SCL_GOP1_BASE + 0x10*(y) + 0x128)
+#define REG_SCL_GOP1_FONTBOX_REC(y)  (REG_SCL_GOP1_BASE + 0x10*(y) + 0x12c)
+#define REG_SCL_GOP1_BW_LIMIT        (REG_SCL_GOP1_BASE + 0x140)
+#define REG_SCL_GOP1_LV2             (REG_SCL_GOP1_BASE + 0x144)
+#define REG_SCL_GOP1_LV2_PARA        (REG_SCL_GOP1_BASE + 0x148)
+#define REG_SCL_GOP1_DEC_CTRL        (REG_SCL_GOP1_BASE + 0x150)
+#define REG_SCL_GOP1_DEC_DEBUG       (REG_SCL_GOP1_BASE + 0x154)
+#define REG_SCL_GOP1_16LUT(y)        (REG_SCL_GOP1_BASE + 0x2*(y) + 0x160)
+
+// ODMA
+#define REG_SCL_ODMA_CFG      (REG_SCL_ODMA_BASE + 0x00)
+#define REG_SCL_ODMA_ADDR0_L  (REG_SCL_ODMA_BASE + 0x04)
+#define REG_SCL_ODMA_ADDR0_H  (REG_SCL_ODMA_BASE + 0x08)
+#define REG_SCL_ODMA_ADDR1_L  (REG_SCL_ODMA_BASE + 0x0C)
+#define REG_SCL_ODMA_ADDR1_H  (REG_SCL_ODMA_BASE + 0x10)
+#define REG_SCL_ODMA_ADDR2_L  (REG_SCL_ODMA_BASE + 0x14)
+#define REG_SCL_ODMA_ADDR2_H  (REG_SCL_ODMA_BASE + 0x18)
+#define REG_SCL_ODMA_PITCH_Y  (REG_SCL_ODMA_BASE + 0x1C)
+#define REG_SCL_ODMA_PITCH_C  (REG_SCL_ODMA_BASE + 0x20)
+#define REG_SCL_ODMA_OFFSET_X (REG_SCL_ODMA_BASE + 0x24)
+#define REG_SCL_ODMA_OFFSET_Y (REG_SCL_ODMA_BASE + 0x28)
+#define REG_SCL_ODMA_WIDTH    (REG_SCL_ODMA_BASE + 0x2C)
+#define REG_SCL_ODMA_HEIGHT   (REG_SCL_ODMA_BASE + 0x30)
+#define REG_SCL_ODMA_DBG      (REG_SCL_ODMA_BASE + 0x34)
+#define REG_SCL_ODMA_LATCH_LINE_CNT (REG_SCL_ODMA_BASE + 0x40)
+#define REG_SCL_ODMA_SB_CTRL  (REG_SCL_ODMA_BASE + 0x50)
+#define REG_SCL_ODMA_SB_C_STAT (REG_SCL_ODMA_BASE + 0x54)
+#define REG_SCL_ODMA_SB_Y_STAT (REG_SCL_ODMA_BASE + 0x58)
+
+// CSC
+#define REG_SCL_CSC_EN        (REG_SCL_ODMA_BASE + 0x100)
+#define REG_SCL_CSC_COEF0     (REG_SCL_ODMA_BASE + 0x104)
+#define REG_SCL_CSC_COEF1     (REG_SCL_ODMA_BASE + 0x108)
+#define REG_SCL_CSC_COEF2     (REG_SCL_ODMA_BASE + 0x10c)
+#define REG_SCL_CSC_COEF3     (REG_SCL_ODMA_BASE + 0x110)
+#define REG_SCL_CSC_COEF4     (REG_SCL_ODMA_BASE + 0x114)
+#define REG_SCL_CSC_OFFSET    (REG_SCL_ODMA_BASE + 0x118)
+#define REG_SCL_CSC_FRAC0     (REG_SCL_ODMA_BASE + 0x11C)
+#define REG_SCL_CSC_FRAC1     (REG_SCL_ODMA_BASE + 0x120)
+
+// convert to
+#define REG_SCL_CONVERT_TO_A0 (REG_SCL_ODMA_BASE + 0x124)
+#define REG_SCL_CONVERT_TO_A1 (REG_SCL_ODMA_BASE + 0x128)
+#define REG_SCL_CONVERT_TO_A2 (REG_SCL_ODMA_BASE + 0x12c)
+#define REG_SCL_CONVERT_TO_B0 (REG_SCL_ODMA_BASE + 0x130)
+#define REG_SCL_CONVERT_TO_B1 (REG_SCL_ODMA_BASE + 0x134)
+#define REG_SCL_CONVERT_TO_B2 (REG_SCL_ODMA_BASE + 0x138)
+
+#endif /* __VPSS_REG_ADDR_H__ */

@@ -1,0 +1,16 @@
+*.ko
+*.o
+*.d
+*.mod.c
+*.cmd
+*.mod
+.claude
+
+.tmp_versions
+Module.symvers
+modules.order
+
+interdrv/gator/generated_gator_src_md5.h
+interdrv/include/common/uapi/
+interdrv/include/chip/cv190x/uapi/defines.h
+
