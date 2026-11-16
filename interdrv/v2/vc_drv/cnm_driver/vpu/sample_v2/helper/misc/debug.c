@@ -235,8 +235,8 @@ Uint32 ReadRegVCE(
 
     vdi_fio_write_register(coreIdx, VCORE_DBG_ADDR(vce_core_idx),vcpu_reg_addr + vce_core_base);
 
-    if (vdi_fio_read_register(0, VCORE_DBG_READY(vce_core_idx)) == 1)
-        udata= vdi_fio_read_register(0, VCORE_DBG_DATA(vce_core_idx));
+    if (vdi_fio_read_register(coreIdx, VCORE_DBG_READY(vce_core_idx)) == 1)
+        udata= vdi_fio_read_register(coreIdx, VCORE_DBG_DATA(vce_core_idx));
     else {
         VLOG(INFO, "failed to read VCE register: %d, 0x%04x\n", vce_core_idx, vce_addr);
         udata = -2;//-1 can be a valid value
@@ -264,7 +264,7 @@ void WriteRegVCE(
     vdi_fio_write_register(coreIdx, VCORE_DBG_DATA(vce_core_idx),udata);
     vdi_fio_write_register(coreIdx, VCORE_DBG_ADDR(vce_core_idx),(vcpu_reg_addr) & 0x00007FFF);
 
-    while (vdi_fio_read_register(0, VCORE_DBG_READY(vce_core_idx)) == 0xffffffff) {
+    while (vdi_fio_read_register(coreIdx, VCORE_DBG_READY(vce_core_idx)) == 0xffffffff) {
         VLOG(ERR, "failed to write VCE register: 0x%04x\n", vce_addr);
     }
     SetClockGate(coreIdx, 0);

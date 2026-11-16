@@ -313,6 +313,8 @@ void jdi_write_register(int core_idx, unsigned long addr, unsigned int data)
 
     if(!jdi || jdi->jpu_fd == -1 || jdi->jpu_fd == 0x00)
         return;
+    if (jdi->jdb_register[core_idx].virt_addr == 0)
+        return;
 
     //JLOG(INFO, "jdi_write_register core[%d] reg_addr:%x data:%x\n", core_idx, addr, data);
     platform_write_register(addr + jdi->jdb_register[core_idx].phys_addr, (unsigned int *)(addr + jdi->jdb_register[core_idx].virt_addr), data);
@@ -325,6 +327,8 @@ unsigned long jdi_read_register(int core_idx, unsigned long addr)
     jdi = s_jdi_info;
 
     if(!jdi || jdi->jpu_fd == -1 || jdi->jpu_fd == 0x00)
+        return (unsigned int)-1;
+    if (jdi->jdb_register[core_idx].virt_addr == 0)
         return (unsigned int)-1;
 
     // JLOG(INFO, "jdi_read_register core[%d] reg_addr:0x%x\n", core_idx, addr);
@@ -398,7 +402,9 @@ uint64_t jdi_read_bbc_register_ext(int core_idx, int inst_idx, uint32_t addr)
     high_val = JpuReadInstReg(core_idx, inst_idx, MJPEG_BBC_HIG_ADDR_REG);
     high_8bits = (high_val >> shift) & 0xFF;
 
-    return (((uint64_t)(high_8bits << 32)) | (uint64_t)low_32bits);
+    /* cast before shift: uint8_t would promote to int first and
+     * "int << 32" is UB, losing bits 32-39 of the address */
+    return (((uint64_t)high_8bits << 32) | (uint64_t)low_32bits);
 }
 
 size_t jdi_write_memory(unsigned long addr, unsigned char *data, size_t len, int endian)

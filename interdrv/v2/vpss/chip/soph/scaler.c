@@ -41,7 +41,7 @@ static struct sclr_border_cfg g_bd_cfg[SCL_MAX_INST];
 static struct sclr_border_vpp_cfg g_bd_vpp_cfg[SCL_MAX_INST][BORDER_VPP_MAX];
 static struct sclr_odma_cfg g_odma_cfg[SCL_MAX_INST];
 static struct sclr_fbd_cfg g_fbd_cfg[SCL_MAX_INST];
-#ifdef CV84X6
+#ifdef MEDIA_V3
 static uintptr_t reg_base_vd0, reg_base_vd1, reg_base_vd2, reg_base_vd3, reg_base_vo;
 static uintptr_t vd_sys_reg_base[4], vo_sys_reg_base, ve_sys_reg_base, sysc_cap_reg_base;
 static u32 reset_mask[SCL_MAX_INST] = {BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(3)};
@@ -436,7 +436,7 @@ static int scl_coef_bicubic_opencv[128][4] = {
 /****************************************************************************
  * Interfaces
  ****************************************************************************/
-#ifdef CV84X6
+#ifdef MEDIA_V3
 void _reg_write_mask(uintptr_t addr, u32 mask, u32 data)
 {
 	u32 value;
@@ -449,7 +449,7 @@ void _reg_write_mask(uintptr_t addr, u32 mask, u32 data)
 
 void sclr_set_base_addr(void **base)
 {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	reg_base_vd0 = (uintptr_t)base[0];
 	reg_base_vd1 = (uintptr_t)base[1];
 	reg_base_vd2 = (uintptr_t)base[2];
@@ -465,7 +465,7 @@ void sclr_set_base_addr(void **base)
 
 void sclr_init_sys_top_addr(void)
 {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	vd_sys_reg_base[0] = (uintptr_t)ioremap(REG_VD0_STS_BASE + 0x8, 0x4);
 	vd_sys_reg_base[1] = (uintptr_t)ioremap(REG_VD1_STS_BASE + 0x8, 0x4);
 	vd_sys_reg_base[2] = (uintptr_t)ioremap(REG_VD2_STS_BASE + 0x8, 0x4);
@@ -481,13 +481,13 @@ void sclr_init_sys_top_addr(void)
 	vi_sys_reg_base = (uintptr_t)ioremap(REG_VI_STS_BASE, 0x8);
 #endif
 	vo_sys_reg_base = (uintptr_t)ioremap(REG_VO_SYS_BASE, 0x10);
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	_reg_write(vo_sys_reg_base + 0x0c, true);
 	TRACE_VPSS(DBG_DEBUG, "vpss_d set axi rt\n");
 #endif
 }
 
-#ifdef CV84X6
+#ifdef MEDIA_V3
 u32 sclr_get_srsc_cap_value(u8 inst)
 {
 	u32 value;
@@ -511,7 +511,7 @@ void sclr_sysc_cap_enable(s8 value)
 
 void sclr_deinit_sys_top_addr(void)
 {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	iounmap((void *)vd_sys_reg_base[0]);
 	iounmap((void *)vd_sys_reg_base[1]);
 	iounmap((void *)vd_sys_reg_base[2]);
@@ -1220,7 +1220,7 @@ bool sclr_img_reg_shadow_mask(u8 inst, bool mask)
 
 	return is_masked;
 }
-#ifndef CV84X6
+#ifndef MEDIA_V3
 static void vpss_v_sw_top_reset(u8 inst)
 {
 	_reg_write_mask(vi_sys_reg_base, reset_mask[inst], reset_mask[inst]);// sw reset
@@ -1243,7 +1243,7 @@ static void vpss_d_sw_top_reset(u8 inst)
 
 static void vpss_t_sw_top_reset(u8 inst)
 {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	_reg_write_mask(vd_sys_reg_base[(inst/3)], reset_mask[inst], reset_mask[inst]);
 	_reg_write_mask(vd_sys_reg_base[(inst/3)], reset_mask[inst], 0);// sw + apb reset
 #else
@@ -1255,7 +1255,7 @@ static void vpss_t_sw_top_reset(u8 inst)
 
 void sclr_vpss_sw_top_reset(u8 inst)
 {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	if(inst <= VPSS_T11)
 #else
 	if(inst <= VPSS_V3)
@@ -1273,7 +1273,7 @@ void sclr_vpss_sw_top_reset(u8 inst)
 
 void sclr_img_reset(u8 inst)
 {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	_reg_write_mask(reg_base + REG_SCL_IMG_DBG(inst), 0x00040000, BIT(18)); // img reset
 	_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), BIT(2)); // fbd reset
 #else
@@ -1285,7 +1285,7 @@ void sclr_img_reset(u8 inst)
 
 void sclr_img_start(u8 inst)
 {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	u32 ctrl_dbg;
 
 	sclr_img_reset(inst);
@@ -2520,7 +2520,7 @@ struct sclr_csc_matrix *sclr_get_csc_mtrx(enum sclr_csc csc)
 
 int sclr_set_fbd(u8 inst, struct sclr_fbd_cfg *cfg, bool is_update)
 {
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	if (inst >= SCL_MAX_INST || inst < VPSS_T0)
 		return -EINVAL;
 	_reg_write(reg_base + REG_SCL_TOP_FBD_HIGNDDR(inst), cfg->offset_base_y >> 32);
@@ -2836,7 +2836,7 @@ void sclr_engine_cmdq(u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
 	u32 flag_num = 1;	// 0: sc_str_flag, sc_stp_flag
 	union sclr_top_cfg_01 cfg_01;
 	u32 buflen;
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	base_ion_cache_invalidate(cmdq_phy_addr, cmdq_vir_addr, cmdq_buf_size);
 #endif
 	memset(cmdq_vir_addr, 0, cmdq_buf_size);
@@ -2886,7 +2886,7 @@ void sclr_engine_cmdq(u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
 		TRACE_VPSS(DBG_ERR, "sc(%d) cmdq buf size is too small.\n", inst);
 
 	//TRACE_VPSS(DBG_DEBUG, "use buf len(%d) cmd_idx(%d).\n", buflen, cmd_idx);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	base_ion_cache_flush(cmdq_phy_addr, cmdq_vir_addr, buflen);
 #endif
 

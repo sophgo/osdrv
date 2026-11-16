@@ -952,8 +952,6 @@ int drv_vdec_get_frame(vdec_chn VdChn, video_frame_info_s *pstFrameInfo,
                 return s32Ret;
             }
         }
-
-        pChnHandle->stFPS.hw_time = dfc.decHwTime;
     }
     return s32Ret;
 }

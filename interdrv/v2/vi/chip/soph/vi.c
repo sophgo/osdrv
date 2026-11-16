@@ -3990,6 +3990,15 @@ int vi_stop_streaming(struct sop_vi_dev *vdev)
 		isp_snr_i2c_queue[i].num_rdy = 0;
 		spin_unlock_irqrestore(&snr_node_lock[i], flags);
 
+		/* restart frame numbering, otherwise the sensor i2c magic_num of the next stream mismatches */
+		for (j = 0; j < ISP_FE_CHN_MAX; j++) {
+			vdev->pre_fe_sof_cnt[i][j] = 0;
+			vdev->pre_fe_frm_num[i][j] = 0;
+			atomic_set(&vdev->pre_fe_state[i][j], ISP_STATE_IDLE);
+		}
+		for (j = 0; j < ISP_BE_CHN_MAX; j++)
+			vdev->pre_be_frm_num[i][j] = 0;
+
 		while ((isp_b = isp_buf_remove(&pre_be_in_se_q[i])) != NULL) {
 			if (unlikely(isp_b->is_ext == EXTERNAL_BUFFER)) {
 				_vi_release_ext_buf(isp_b->addr);

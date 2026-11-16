@@ -683,14 +683,12 @@ JpgRet JPU_DecUpdateBitstreamBuffer(JpgDecHandle handle, int size)
 JpgRet JPU_SWReset(int core_idx, JpgHandle handle)
 {
     Uint32 val;
-    int clock_state;
     JpgInst *pJpgInst;
 
     pJpgInst = ((JpgInst *)handle);
-    clock_state = jdi_get_clock_gate(core_idx);
-
-    if (clock_state == 0)
-        jdi_set_clock_gate(core_idx, 1);
+    /* Clocks are session-refcounted (jdi first-open/last-release); this
+     * per-op temporary gate toggle was a leftover race source under
+     * multi-core concurrency and is redundant here. */
 
     if (handle)
         jdi_log(core_idx, JDI_LOG_CMD_RESET, 1, pJpgInst->instIndex);
@@ -703,8 +701,6 @@ JpgRet JPU_SWReset(int core_idx, JpgHandle handle)
             jdi_log(core_idx, JDI_LOG_CMD_RESET, 0, pJpgInst->instIndex);
         val &= ~(1<<2);
         JpuWriteRegExt(core_idx, MJPEG_INST_CTRL_START_REG, val);
-        if (clock_state == 0)
-            jdi_set_clock_gate(core_idx, 0);
         return JPG_RET_INST_CTRL_ERROR;
     }
     val = 0x00;
@@ -712,9 +708,6 @@ JpgRet JPU_SWReset(int core_idx, JpgHandle handle)
 
     if (handle)
         jdi_log(core_idx, JDI_LOG_CMD_RESET, 0, pJpgInst->instIndex);
-
-    if (clock_state == 0)
-        jdi_set_clock_gate(core_idx, 0);
 
     return JPG_RET_SUCCESS;
 }
@@ -1179,7 +1172,7 @@ JpgRet JPU_DecGetOutputInfo(JpgDecHandle handle, JpgDecOutputInfo * info)
     if (pJpgInst->loggingEnable)
         jdi_log(pJpgInst->coreIndex, JDI_LOG_CMD_PICRUN, 0, instRegIndex);
 
-    JLOG(INFO, "decode jpeg hw Cycles:%d cost_time_us:%d\n", info->frameCycle, info->frameCycle/650);
+    JLOG(INFO, "decode jpeg hw Cycles:%d cost_time_us:%d\n", info->frameCycle, info->frameCycle/JPU_STAT_CYCLES_MHZ);
     JpuWriteInstReg(pJpgInst->coreIndex, instRegIndex, MJPEG_PIC_START_REG, 0);
 
     val = JpuReadReg(pJpgInst->coreIndex, MJPEG_INST_CTRL_STATUS_REG);
@@ -1840,7 +1833,7 @@ JpgRet JPU_EncGetOutputInfo(
     if (pJpgInst->loggingEnable)
         jdi_log(pJpgInst->coreIndex, JDI_LOG_CMD_PICRUN, 0, instRegIndex);
 
-    JLOG(INFO, "encode jpeg hw Cycles:%d cost_time_us:%d\n", info->frameCycle, info->frameCycle/650);
+    JLOG(INFO, "encode jpeg hw Cycles:%d cost_time_us:%d\n", info->frameCycle, info->frameCycle/JPU_STAT_CYCLES_MHZ);
     JpuWriteInstRegExt(coreIndex, instRegIndex, MJPEG_PIC_START_REG, 0);
 
     val = JpuReadRegExt(coreIndex, MJPEG_INST_CTRL_STATUS_REG);

@@ -45,6 +45,7 @@ MODULE_SOURCES = vc_drv.c 	\
 		module/src/jpeg_api.c \
 		module/src/venc_help.c \
 		module/src/vc_drv_proc.c \
+		module/src/vc_bw.c \
 		module/src/venc_rc.c \
 		common/rcKernel/float_point/float_point.c \
 		common/rcKernel/float_point/soft_float.c \
@@ -95,8 +96,7 @@ KBUILD_EXTRA_SYMBOLS += $(PWD)/../base/Module.symvers
 KBUILD_EXTRA_SYMBOLS += $(PWD)/../sys/Module.symvers
 
 ccflags-y += $(VC_DRV_HEADER) -DUSE_KERNEL_MODE -DKERNEL_MODE -DENABLE_DEC -DMJPEG_INTERFACE_API -DCNM_WAVE_SERIES
-#ccflags-y += -DPLATFORM_SOC -DVC_SUPPORT_CLOCK_CONTROL
-ccflags-y += -DPLATFORM_SOC -g
+ccflags-y += -DPLATFORM_SOC -DVC_SUPPORT_CLOCK_CONTROL
 
 ccflags-y += -DRV_TEST
 ifeq ($(CONFIG_TOOLCHAIN_GLIBC_ARM64_V1131), y)

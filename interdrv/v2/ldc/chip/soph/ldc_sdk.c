@@ -596,7 +596,7 @@ static void ldc_submit_hw(struct ldc_vdev *wdev, int top_id
 	pixel_format_e pix_format;
 	rotation_e rotation;
 	unsigned long long mesh_addr;
-	unsigned char num_of_plane, extend_haddr, i;
+	unsigned char num_of_plane, i;
 	unsigned long flags;
 	unsigned int bg_color;
 
@@ -656,8 +656,17 @@ static void ldc_submit_hw(struct ldc_vdev *wdev, int top_id
 		cfg.src_xstart = 0;
 		cfg.src_xend = in_frame->width - 1;
 
-		extend_haddr = in_frame->phyaddr[0] >> 33;
-		cfg.extend_haddr = ((extend_haddr << 28) | (extend_haddr << 13) | extend_haddr);
+#ifdef CV84X6
+		/* bit[14:0] = phyaddr bit[47:33]: W=dst, R=src, R1=map */
+		cfg.extend_haddr = (out_frame->phyaddr[0] >> 33) & LDC_ADDR_EXT_MASK;
+		cfg.extend_haddr_r = (in_frame->phyaddr[0] >> 33) & LDC_ADDR_EXT_MASK;
+		cfg.extend_haddr_r1 = (mesh_addr >> 33) & LDC_ADDR_EXT_MASK;
+#else
+		{
+			unsigned char extend_haddr = in_frame->phyaddr[0] >> 33;
+			cfg.extend_haddr = ((extend_haddr << 28) | (extend_haddr << 13) | extend_haddr);
+		}
+#endif
 
 		cfg.src_y_base = in_frame->phyaddr[0];
 		cfg.dst_y_base = out_frame->phyaddr[0];
@@ -756,7 +765,7 @@ static void ldc_submit_hw_cmdq(struct ldc_vdev *wdev, int top_id
 	pixel_format_e pix_format;
 	rotation_e rotation;
 	unsigned long long mesh_addr;
-	unsigned char num_of_plane, i, tsk_idx, extend_haddr;
+	unsigned char num_of_plane, i, tsk_idx;
 	int tsk_num, cmdq_wq_ret;
 	unsigned long flags;
 	unsigned int bg_color;
@@ -854,8 +863,17 @@ static void ldc_submit_hw_cmdq(struct ldc_vdev *wdev, int top_id
 			cfg_q[tsk_idx]->src_xstart = 0;
 			cfg_q[tsk_idx]->src_xend = in_frame->width - 1;
 
-			extend_haddr = in_frame->phyaddr[0] >> 33;
-			cfg_q[tsk_idx]->extend_haddr = ((extend_haddr << 28) | (extend_haddr << 13) | extend_haddr);
+#ifdef CV84X6
+			/* bit[14:0] = phyaddr bit[47:33]: W=dst, R=src, R1=map */
+			cfg_q[tsk_idx]->extend_haddr = (out_frame->phyaddr[0] >> 33) & LDC_ADDR_EXT_MASK;
+			cfg_q[tsk_idx]->extend_haddr_r = (in_frame->phyaddr[0] >> 33) & LDC_ADDR_EXT_MASK;
+			cfg_q[tsk_idx]->extend_haddr_r1 = (mesh_addr >> 33) & LDC_ADDR_EXT_MASK;
+#else
+			{
+				unsigned char extend_haddr = in_frame->phyaddr[0] >> 33;
+				cfg_q[tsk_idx]->extend_haddr = ((extend_haddr << 28) | (extend_haddr << 13) | extend_haddr);
+			}
+#endif
 
 			cfg_q[tsk_idx]->src_y_base = in_frame->phyaddr[0];
 			cfg_q[tsk_idx]->dst_y_base = out_frame->phyaddr[0];
@@ -994,7 +1012,11 @@ static int ldc_try_submit_hw(struct ldc_vdev *wdev, struct ldc_job *job
 
 	if (!job->devs_type) {
 		coreid = DEV_LDC_0;
+#ifdef CV84X6
+		core_num = wdev->core_num;
+#else
 		core_num = wdev->core_num - 2;
+#endif
 	} else {
 		coreid = DEV_DWA_0;
 		core_num = wdev->core_num;
@@ -1074,7 +1096,11 @@ static bool ldc_have_idle_core(struct ldc_vdev *wdev, enum ldc_job_devs_type dev
 
 	if (devs_type == DEVS_LDC) {
 		coreid = DEV_LDC_0;
+#ifdef CV84X6
+		core_num = wdev->core_num;
+#else
 		core_num = wdev->core_num - 2;
+#endif
 	} else {
 		coreid = DEV_DWA_0;
 		core_num = wdev->core_num;

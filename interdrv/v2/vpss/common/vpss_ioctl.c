@@ -58,7 +58,7 @@ long vpss_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		memset(kdata + in_size, 0, ksize - in_size);
 
 	switch (cmd) {
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	case VPSS_CREATE_GROUP:
 	{
 		struct vpss_crt_grp_cfg *cfg =

@@ -56,7 +56,7 @@ struct vpss_convert_to_bak {
 static struct vpss_task_ctx task_ctx;
 static struct vpss_device *vpss_dev;
 struct vpss_convert_to_bak convert_to_bak[VPSS_MAX];
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	int work_mask = 0xfff; //default vpss_t + vpss_d
 	int avail_mask = 0xfff;
 #else
@@ -146,20 +146,20 @@ static int job_check_hw_ready(bool is_fbd, bool is_rgn, u8 chn_num, struct vpss_
 	if (cfg.bm_scene) {
 		if (is_fbd) {
 			for (i = start_core; i < VPSS_MAX; ++i) {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 				if (i == VPSS_D0) continue;
 #endif
 				if ((work_mask & BIT(i)) && (atomic_read(&vpss_dev->vpss_cores[i].state) == VIP_IDLE))
 					return i;
 			}
-#ifdef CV84X6
+#ifdef MEDIA_V3
 		} else if (is_rgn && (work_mask & BIT(16))) { // pld debug
 			if ((work_mask & BIT(VPSS_D0)) && (atomic_read(&vpss_dev->vpss_cores[VPSS_D0].state) == VIP_IDLE))
 				return VPSS_D0;
 #endif
 		} else {
 			for (i = 0; i < VPSS_MAX; ++i) {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 				if ((i == VPSS_D0) && (work_mask & BIT(16))) continue; // pld debug
 #endif
 				if ((work_mask & BIT(i)) && (atomic_read(&vpss_dev->vpss_cores[i].state) == VIP_IDLE)) {
@@ -176,7 +176,7 @@ static int job_check_hw_ready(bool is_fbd, bool is_rgn, u8 chn_num, struct vpss_
 		}
 		return -1;
 	}
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	if (chn_num == 1) {
 		for (i = start_core; i < VPSS_MAX; ++i) {
 			if ((work_mask & BIT(i)) && (atomic_read(&vpss_dev->vpss_cores[i].state) == VIP_IDLE)){
@@ -333,9 +333,6 @@ static int job_try_schedule(struct vpss_job *job)
 		return -1;
 	}
 
-	if (is_fbd)
-		img_reset(dev_idx);
-
 	convert_to_bak[dev_idx].enable = false;
 	if (check_convert_to_addr(cfg, chn_num)){
 		job_convert_to_min_update(job, dev_idx, chn_idx);
@@ -375,11 +372,14 @@ static int job_try_schedule(struct vpss_job *job)
 		chn_id = chn_idx[i - dev_idx];
 		dev_list[chn_id] = i;
 		atomic_set(&vpss_dev->vpss_cores[i].state, VIP_RUNNING);
-		//job->dev_idx[i] = dev_idx;
+
 		job->vpss_dev_mask |= BIT(i);
 
 		if (vpss_dev->vpss_cores[i].clk_vpss)
 			clk_enable(vpss_dev->vpss_cores[i].clk_vpss);
+
+		if (is_fbd)
+			img_reset(dev_idx);
 
 		if (i == dev_idx)
 			img_update(i, true, &cfg->grp_cfg);
@@ -453,7 +453,7 @@ static int job_try_schedule(struct vpss_job *job)
 
 	for (i = dev_idx; i < dev_idx_max; i++) {
 		ktime_get_ts64(&vpss_dev->vpss_cores[i].ts_start);
-#ifdef CV84X6
+#ifdef MEDIA_V3
 		vpss_dev->vpss_cores[i].sysc_cap_st_val = sclr_get_srsc_cap_value(12);
 #endif
 	}
@@ -563,7 +563,7 @@ int vpss_hal_try_schedule(void)
 
 int vpss_hal_init(struct vpss_device *dev)
 {
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	int i, ret;
 	struct sched_param tsk;
 #else
@@ -606,7 +606,7 @@ int vpss_hal_init(struct vpss_device *dev)
 			"vpss_task_schedule");
 		if (IS_ERR(task_ctx.thread))
 			TRACE_VPSS(DBG_ERR, "failed to create vpss kthread\n");
-#ifdef CV84X6
+#ifdef MEDIA_V3
 		tsk.sched_priority = MAX_USER_RT_PRIO - 4;
 		ret = sched_setscheduler(task_ctx.thread, SCHED_FIFO, &tsk);
 		if (ret)
@@ -629,7 +629,7 @@ int vpss_hal_init(struct vpss_device *dev)
 void vpss_hal_deinit(void)
 {
 	int ret;
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	int i;
 #endif
 	struct vpss_job *job;
@@ -659,7 +659,7 @@ void vpss_hal_deinit(void)
 		list_del_init(&job->list);
 	}
 	spin_unlock_irqrestore(&task_ctx.task_lock, flags);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	for (i = 0; i < 2; i++) {
 		if (task_ctx.cmdq_buf[i].cmdq_phy_addr) {
 			base_ion_free(task_ctx.cmdq_buf[i].cmdq_phy_addr);
@@ -740,11 +740,11 @@ int vpss_hal_remove_job(struct vpss_job *job)
 				if (!(job->vpss_dev_mask & BIT(i)))
 					continue;
 				vpss_stauts(i);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 				vpss_dev->vpss_cores[i].timeout_cnt++;
 #endif
 				// BIT(10) always reset; BIT(11) never reset
-#ifndef CV84X6
+#ifndef MEDIA_V3
 				// VPSS2 and VPSS3 need binding reset, manual set BIT(13) can reset
 				if(((BIT(VPSS_MAX) & work_mask) ||
 					(IS_POWER_OF_TWO((work_mask & 0xf0))) ||
@@ -797,7 +797,7 @@ int vpss_hal_remove_job(struct vpss_job *job)
 	return 0;
 }
 
-#ifndef CV84X6
+#ifndef MEDIA_V3
 int vpss_hal_stitch_schedule(struct vpss_stitch_cfg *cfg)
 {
 	u8 dev_idx;
@@ -1177,7 +1177,7 @@ static void vpss_job_finish(struct vpss_job *job)
 		atomic_set(&job->job_state, JOB_WORKING);
 		img_start(job->dev_idx_start, job->cfg.chn_num);
 		spin_unlock_irqrestore(&job->lock, flags_job);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 		//wake up isp for vi-vpss online tile mode
 		if (job->is_online && job->online_param.is_tile) {
 			struct base_exe_m_cb exe_cb;
@@ -1256,7 +1256,7 @@ void vpss_irq_handler(struct vpss_core *core)
 	}
 
 	atomic_set(&core->state, VIP_END);
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	core->sysc_cap_end_val = sclr_get_srsc_cap_value(vpss_idx);
 	core->sysc_cap_dur_val[core->int_cnt%1000] = core->sysc_cap_end_val - core->sysc_cap_st_val;
 #endif
@@ -1328,7 +1328,7 @@ void vpss_hal_suspend(void)
 			//TODO: reset dev and job
 		}
 	}
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	//stop stitch
 	for (i = VPSS_D0; i <= VPSS_D1; i++) {
 		count = 20;
@@ -1359,14 +1359,18 @@ void vpss_hal_resume(void)
 	spin_unlock_irqrestore(&task_ctx.task_lock, flags);
 }
 
+/* On cv84x6 (MEDIA_V3) only the vpss_d clocks remain per-core; the shared
+ * VD-domain gates are session-scoped in vpss_core.c (vpss_vd_clk_*). */
 void vpss_clk_disable(void)
 {
 	u8 i = 0;
 
 	for (i = 0; i < VPSS_MAX; i++) {
+#ifndef MEDIA_V3
 		if (vpss_dev->vpss_cores[i].clk_src)
 			clk_disable(vpss_dev->vpss_cores[i].clk_src);
-		if (vpss_dev->vpss_cores[i].clk_apb && __clk_is_enabled(vpss_dev->vpss_cores[i].clk_apb))
+#endif
+		if (vpss_dev->vpss_cores[i].clk_apb)
 			clk_disable(vpss_dev->vpss_cores[i].clk_apb);
 	}
 }
@@ -1376,9 +1380,11 @@ void vpss_clk_enable(void)
 	u8 i = 0;
 
 	for (i = 0; i < VPSS_MAX; i++) {
+#ifndef MEDIA_V3
 		if (vpss_dev->vpss_cores[i].clk_src)
 			clk_enable(vpss_dev->vpss_cores[i].clk_src);
-		if (vpss_dev->vpss_cores[i].clk_apb && !__clk_is_enabled(vpss_dev->vpss_cores[i].clk_apb))
+#endif
+		if (vpss_dev->vpss_cores[i].clk_apb)
 			clk_enable(vpss_dev->vpss_cores[i].clk_apb);
 	}
 }

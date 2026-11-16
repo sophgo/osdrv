@@ -38,6 +38,9 @@
 #define LDC1_INTR_NAME "ldc1"
 #define LDC2_INTR_NAME "dwa0"
 #define LDC3_INTR_NAME "dwa1"
+#ifdef CV84X6
+#define REG_VO_SYS_BASE 0x67000000
+#endif
 
 #define LDC_SHARE_MEM_SIZE (0x8000)
 
@@ -71,6 +74,24 @@ MODULE_PARM_DESC(clk_sys_freq, "clk_sys_freq setting by user");
 
 module_param(ldc_dump_reg, bool, 0644);
 MODULE_PARM_DESC(ldc_dump_reg, "ldc need dump reg");
+
+#ifdef CV84X6
+uintptr_t vo_sys_base;
+
+static void _reg_write_mask(uintptr_t addr, u32 mask, u32 data)
+{
+	unsigned int value;
+
+	value = readl_relaxed((void __iomem *)addr) & ~mask;
+	value |= (data & mask);
+	writel(value, (void __iomem *)addr);
+}
+
+void vo_sys_reg_write_mask(uintptr_t addr, u32 mask, u32 data)
+{
+	_reg_write_mask(vo_sys_base + addr, mask, data);
+}
+#endif
 
 bool is_ldc_suspended(void)
 {
@@ -141,7 +162,7 @@ void ldc_enable_dev_clk(int coreid, bool en)
 	struct ldc_vdev *dev = ldc_get_dev();
 
 	if (!dev || !dev->core[coreid].clk_ldc) {
-		TRACE_LDC(DBG_ERR, "null dev or null clk_ldc[%d]\n", coreid);
+        TRACE_LDC(DBG_ERR, "null dev or null clk_ldc[%d]\n", coreid);
 		return;
 	}
 
@@ -671,9 +692,15 @@ static int ldc_init_resources(struct platform_device *pdev)
 #if (DEVICE_FROM_DTS)
 	int i;
 	int irq_num[LDC_DEV_MAX_CNT];
+#ifdef CV84X6
+	const char * const irq_name[LDC_DEV_MAX_CNT] = {LDC0_INTR_NAME};
+	const char ldc_clk_name[LDC_DEV_MAX_CNT][16] = {"clk_ldc0"};
+	const char ldc_clk_sys_name[LDC_DEV_MAX_CNT][16] = {"clk_sys_3"};
+#else
 	const char * const irq_name[LDC_DEV_MAX_CNT] = {LDC0_INTR_NAME, LDC1_INTR_NAME, LDC2_INTR_NAME, LDC3_INTR_NAME};
 	const char ldc_clk_name[LDC_DEV_MAX_CNT][16] = {"clk_ldc0", "clk_ldc1", "clk_dwa0", "clk_dwa1"};
 	const char ldc_clk_sys_name[LDC_DEV_MAX_CNT][16] = {"clk_sys_3", "clk_sys_3", "clk_sys_3", "clk_sys_3"};
+#endif
 
 	struct resource *res[LDC_DEV_MAX_CNT];
 	void __iomem *reg_base[LDC_DEV_MAX_CNT];
@@ -684,6 +711,14 @@ static int ldc_init_resources(struct platform_device *pdev)
 		dev_err(&pdev->dev, "Can not get ldc drvdata\n");
 		return -EINVAL;
 	}
+
+#ifdef CV84X6
+	vo_sys_base = (uintptr_t)devm_ioremap(&pdev->dev, REG_VO_SYS_BASE, 0x8);
+	if (!vo_sys_base) {
+		dev_err(&pdev->dev, "ioremap vo_sys 0x%x failed\n", REG_VO_SYS_BASE);
+		return -ENOMEM;
+	}
+#endif
 
 	for (i = 0; i < ARRAY_SIZE(reg_base); ++i) {
 		res[i] = platform_get_resource(pdev, IORESOURCE_MEM, i);
@@ -715,12 +750,30 @@ static int ldc_init_resources(struct platform_device *pdev)
 
 		//clk res
 		dev->core[i].clk_src = devm_clk_get(&pdev->dev, ldc_clk_sys_name[i]);
+#ifdef CV84X6
+		/* DT name is clk_sys_3; clkdev registers this gate as clk_vo_sys1. */
+		if (IS_ERR(dev->core[i].clk_src) &&
+		    PTR_ERR(dev->core[i].clk_src) != -EPROBE_DEFER)
+			dev->core[i].clk_src = devm_clk_get(&pdev->dev, "clk_vo_sys1");
+#endif
 		if (IS_ERR(dev->core[i].clk_src)) {
+			/* Clock provider not ready yet; ask the kernel to probe again. */
+			if (PTR_ERR(dev->core[i].clk_src) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
 			TRACE_LDC(DBG_ERR, "Cannot get clk for clk_sys_3 for ldc[%d]\n", i);
 			dev->core[i].clk_src = NULL;
 		}
 		dev->core[i].clk_ldc = devm_clk_get(&pdev->dev, ldc_clk_name[i]);
+#ifdef CV84X6
+		/* DT name is clk_ldc0; clkdev registers this gate as clk_vo_ldc0. */
+		if (IS_ERR(dev->core[i].clk_ldc) &&
+		    PTR_ERR(dev->core[i].clk_ldc) != -EPROBE_DEFER)
+			dev->core[i].clk_ldc = devm_clk_get(&pdev->dev, "clk_vo_ldc0");
+#endif
 		if (IS_ERR(dev->core[i].clk_ldc)) {
+			/* Clock provider not ready yet; ask the kernel to probe again. */
+			if (PTR_ERR(dev->core[i].clk_ldc) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
 			TRACE_LDC(DBG_ERR, "Cannot get clk for clk_ldc[%d]\n", i);
 			dev->core[i].clk_ldc = NULL;
 		}

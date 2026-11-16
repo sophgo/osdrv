@@ -56,7 +56,21 @@
 #include "platform.h"
 
 #define VPU_PRODUCT_CODE_REGISTER                 (0x1044)
-#define VPU_STAT_CYCLES                           (575000000)
+/* Tick counter clock per core in Hz, = bclk of each core (wave517 spec:
+ * "based on bclk the time of each stage can be calculated"; wave511 ds:
+ * bclk = clock for BPU in V-CORE and V-CPU, tick counter lives in this domain).
+ * X2 cv84x6 (MEDIA_V3), ND bin: core0 = VE 650M (ve_src1, ND ACLK),
+ * core1-4 = VD 800M (vd_src1; factory mpll3=2000 runs 1000M, two-step PLL
+ * downshift to design/ND bin gives 1600/2 = 800M).
+ * A2 cv186x: all cores 575M (clk_src1_vesys/vdsys, per DE3.0-Athena2_Clock;
+ * 105 board tick regression: VD 575.6M / VE 577.9M). */
+static const unsigned long s_vpu_stat_cycles_hz[MAX_NUM_VPU_CORE] = {
+#if defined(MEDIA_V3)
+    650000000UL, 800000000UL, 800000000UL, 800000000UL, 800000000UL
+#else
+    575000000UL, 575000000UL, 575000000UL
+#endif
+};
 /* if the driver want to use interrupt service from kernel ISR */
 #if defined(SUPPORT_INTERRUPT) && defined(PLATFORM_SOC)
 #define VPU_SUPPORT_ISR
@@ -144,10 +158,55 @@ typedef enum {
 
 typedef struct _vpu_power_ctl_ {
     struct clk *ve_clk[3];
+#if defined(MEDIA_V3)
+    struct clk *ve_axi_clk;
+    struct clk *ve_fab_200m;
+    struct clk *ve_fab_1p2g;
+#endif
     struct clk *vd_core0_clk[4];
     struct clk *vd_core1_clk[4];
+#if defined(MEDIA_V3)
+    struct clk *vd_core2_clk[4];
+    struct clk *vd_core3_clk[4];
+    struct clk *vd_fab_200m[4];
+    struct clk *vd_fab_1p2g[4];
+#endif
 } vpu_power_ctrl;
 
+#if defined(MEDIA_V3)
+/* cv84x6 has 4 VD cores; each owns src0/src1/src2/axi0 gates.
+ * A2-equivalent names map: src0=src0, src1=src1, apb_vd=src2, vdsys_vd=axi0. */
+static const char *const vpu_clk_name[19] = {
+    "ve_src0",
+    "ve_src1",
+    "apb_vesys_ve",
+    "vd0_src0",
+    "vd0_src1",
+    "vd0_apb_vd",
+    "vd0_vdsys_vd",
+    "vd1_src0",
+    "vd1_src1",
+    "vd1_apb_vd",
+    "vd1_vdsys_vd",
+    "vd2_src0",
+    "vd2_src1",
+    "vd2_apb_vd",
+    "vd2_vdsys_vd",
+    "vd3_src0",
+    "vd3_src1",
+    "vd3_apb_vd",
+    "vd3_vdsys_vd",
+};
+/* cv84x6 VD domain fabric gates, one pair per domain. fab_200m is the
+ * reg-bus clk kept always-on (symmetric to ve_fab_200m); fab_1p2g is
+ * CCF-managed together with src0/1/2/axi0. */
+static const char *const vd_fab_clk_name[4][2] = {
+    {"vd0_fab_200m", "vd0_fab_1p2g"},
+    {"vd1_fab_200m", "vd1_fab_1p2g"},
+    {"vd2_fab_200m", "vd2_fab_1p2g"},
+    {"vd3_fab_200m", "vd3_fab_1p2g"},
+};
+#else
 static const char *const vpu_clk_name[11] = {
     "ve_src0",
     "ve_src1",
@@ -161,6 +220,7 @@ static const char *const vpu_clk_name[11] = {
     "vd1_apb_vd",
     "vd1_vdsys_vd",
 };
+#endif
 
 static vpu_power_ctrl vpu_pw_ctl = {0};
 #if defined(MEDIA_V3)
@@ -245,6 +305,10 @@ typedef struct vpu_statistic_info {
     uint64_t vpu_stat_lasttime[MAX_NUM_VPU_CORE];
 
     uint64_t vpu_stat_cycles[MAX_NUM_VPU_CORE];
+    uint64_t vpu_stat_frames[MAX_NUM_VPU_CORE];
+    uint64_t vpu_stat_cycles_total[MAX_NUM_VPU_CORE];
+    uint64_t vpu_stat_frames_total[MAX_NUM_VPU_CORE];
+    uint32_t vpu_hw_time_per_frame_cur[MAX_NUM_VPU_CORE];
     int vpu_working_array[MAX_NUM_VPU_CORE][MAX_VPU_STAT_WIN_SIZE];
     int vpu_stat_enable[MAX_NUM_VPU_CORE];
     uint32_t vdec_channel_flag[MAX_NUM_VPU_CORE];
@@ -372,6 +436,9 @@ typedef enum {
 void vpu_update_stat_cycles(int coreIdx, int hwCycles)
 {
     s_vpu_usage_info.vpu_stat_cycles[coreIdx] += hwCycles;
+    s_vpu_usage_info.vpu_stat_cycles_total[coreIdx] += hwCycles;
+    s_vpu_usage_info.vpu_stat_frames[coreIdx]++;
+    s_vpu_usage_info.vpu_stat_frames_total[coreIdx]++;
 }
 void vpu_update_resolution(int coreIdx, int instance, int width, int height)
 {
@@ -411,6 +478,10 @@ void vpu_update_frame_status(int coreIdx, int instance, FrameStatus status, int 
 void vpu_clear_stat_info(int coreIdx)
 {
     s_vpu_usage_info.vpu_stat_cycles[coreIdx] = 0;
+    s_vpu_usage_info.vpu_stat_frames[coreIdx] = 0;
+    s_vpu_usage_info.vpu_stat_cycles_total[coreIdx] = 0;
+    s_vpu_usage_info.vpu_stat_frames_total[coreIdx] = 0;
+    s_vpu_usage_info.vpu_hw_time_per_frame_cur[coreIdx] = 0;
     s_vpu_usage_info.vpu_realtime_fps[coreIdx] = 0;
     s_vpu_usage_info.vpu_working_time_in_ms[coreIdx] = 0;
     s_vpu_usage_info.vpu_total_time_in_ms[coreIdx] = 0;
@@ -450,9 +521,18 @@ static int vpu_check_usage_info(vpu_statistic_info_t *vpu_usage_info)
             continue;
         }
 
-        vpu_woking_time_ms = (uint64_t)vpu_usage_info->vpu_stat_cycles[i]*1000/VPU_STAT_CYCLES;
+        vpu_woking_time_ms = (uint64_t)vpu_usage_info->vpu_stat_cycles[i]*1000/s_vpu_stat_cycles_hz[i];
         vpu_woking_time_ms = (vpu_woking_time_ms > VPU_INFO_STAT_INTERVAL) ? VPU_INFO_STAT_INTERVAL: vpu_woking_time_ms;
+        /* busy us per frame this window: same chained-frameCycle source as
+         * usage, so under DDR contention it grows while usage stays 100% */
+        if (vpu_usage_info->vpu_stat_frames[i])
+            vpu_usage_info->vpu_hw_time_per_frame_cur[i] =
+                (u32)(vpu_usage_info->vpu_stat_cycles[i] * 1000000ULL /
+                      s_vpu_stat_cycles_hz[i] / vpu_usage_info->vpu_stat_frames[i]);
+        else
+            vpu_usage_info->vpu_hw_time_per_frame_cur[i] = 0;
         vpu_usage_info->vpu_stat_cycles[i] = 0;
+        vpu_usage_info->vpu_stat_frames[i] = 0;
 
         vpu_usage_info->vpu_working_time_in_ms[i] += vpu_woking_time_ms;
         vpu_usage_info->vpu_total_time_in_ms[i] += VPU_INFO_STAT_INTERVAL;
@@ -543,6 +623,31 @@ int vpu_register_clk(struct platform_device *pdev)
         }
     }
 
+#if defined(MEDIA_V3)
+    /* clk_vesys_ve (VE_AXI) is shared with the JPEG cores (dts maps their
+     * "jpeg_src" onto the same gate). VENC hard-depends on it too but used
+     * to rely on the bootloader leaving it on; once the JPEG side balances
+     * its own refcount the gate really closes and every later
+     * VPU_InitWithBitcode() fails. CCF dedups the two devm_clk_get calls to
+     * one handle, so enable_count stays balanced across both drivers. */
+    vpu_pw_ctl.ve_axi_clk = devm_clk_get(&pdev->dev, "clk_vesys_ve");
+    if (IS_ERR(vpu_pw_ctl.ve_axi_clk)) {
+        dev_err(&pdev->dev, "failed to get ve_axi_clk\n");
+        return -1;
+    }
+
+    vpu_pw_ctl.ve_fab_200m = devm_clk_get(&pdev->dev, "ve_fab_200m");
+    if (IS_ERR(vpu_pw_ctl.ve_fab_200m)) {
+        dev_err(&pdev->dev, "failed to get ve_fab_200m\n");
+        return -1;
+    }
+    vpu_pw_ctl.ve_fab_1p2g = devm_clk_get(&pdev->dev, "ve_fab_1p2g");
+    if (IS_ERR(vpu_pw_ctl.ve_fab_1p2g)) {
+        dev_err(&pdev->dev, "failed to get ve_fab_1p2g\n");
+        return -1;
+    }
+#endif
+
     for (i = 0; i < 4; i++) {
         vpu_pw_ctl.vd_core0_clk[i] = devm_clk_get(&pdev->dev, vpu_clk_name[i + 3]);
         if (IS_ERR(vpu_pw_ctl.vd_core0_clk[i])) {
@@ -555,7 +660,46 @@ int vpu_register_clk(struct platform_device *pdev)
             dev_err(&pdev->dev, "failed to get vd_core1_clk %d\n", i);
             return -1;
         }
+
+#if defined(MEDIA_V3)
+        vpu_pw_ctl.vd_core2_clk[i] = devm_clk_get(&pdev->dev, vpu_clk_name[i + 11]);
+        if (IS_ERR(vpu_pw_ctl.vd_core2_clk[i])) {
+            dev_err(&pdev->dev, "failed to get vd_core2_clk %d\n", i);
+            return -1;
+        }
+
+        vpu_pw_ctl.vd_core3_clk[i] = devm_clk_get(&pdev->dev, vpu_clk_name[i + 15]);
+        if (IS_ERR(vpu_pw_ctl.vd_core3_clk[i])) {
+            dev_err(&pdev->dev, "failed to get vd_core3_clk %d\n", i);
+            return -1;
+        }
+#endif
     }
+
+#if defined(MEDIA_V3)
+    for (i = 0; i < 4; i++) {
+        vpu_pw_ctl.vd_fab_200m[i] = devm_clk_get(&pdev->dev, vd_fab_clk_name[i][0]);
+        if (IS_ERR(vpu_pw_ctl.vd_fab_200m[i])) {
+            dev_err(&pdev->dev, "failed to get vd_fab_200m %d\n", i);
+            return -1;
+        }
+        vpu_pw_ctl.vd_fab_1p2g[i] = devm_clk_get(&pdev->dev, vd_fab_clk_name[i][1]);
+        if (IS_ERR(vpu_pw_ctl.vd_fab_1p2g[i])) {
+            dev_err(&pdev->dev, "failed to get vd_fab_1p2g %d\n", i);
+            return -1;
+        }
+    }
+
+    /* vdN_fab_200m: vdsys reg-bus clk, always-on (symmetric to ve_fab_200m;
+     * gating hangs consumers). Claimed once here and never gated off — VD
+     * cores are enabled lazily on first open, so the always-on claim cannot
+     * live in vpu_clk_enable() the way the VE core0 path does. */
+    for (i = 0; i < 4; i++) {
+        if (!IS_ERR_OR_NULL(vpu_pw_ctl.vd_fab_200m[i]) &&
+            !__clk_is_enabled(vpu_pw_ctl.vd_fab_200m[i]))
+            clk_prepare_enable(vpu_pw_ctl.vd_fab_200m[i]);
+    }
+#endif
     return 0;
 }
 
@@ -893,7 +1037,11 @@ int vpu_op_open(int core_idx)
 
         s_vpu_drv_context[core_idx].open_count++;
 #ifdef VC_SUPPORT_CLOCK_CONTROL
-        vpu_clk_enable(core_idx);
+        /* vpu_op_close() drops the clocks on last close only, so enable on
+         * first open only; a per-open enable would leak one CCF
+         * enable_count per session and the gates would never gate off. */
+        if (s_vpu_drv_context[core_idx].open_count == 1)
+            vpu_clk_enable(core_idx);
 #endif
 
         mutex_unlock(&s_vpu_lock);
@@ -1512,9 +1660,12 @@ static int vpuinfo_show(struct seq_file *m, void *v)
 {
     int i = 0, j = 0, vdec_chn_idx = 0, vdec_instance_num;
     int success_not_get = 0;
-    seq_printf(m, "{\"venc_coreid\":%d, \"link_num\":%d, \"usage(instant|long)\":%d%%|%llu%%, \"fps\":%d, \"status:%s\"}\n", i, s_vpu_usage_info.vpu_open_ref_count[i],
+    seq_printf(m, "{\"venc_coreid\":%d, \"link_num\":%d, \"usage(instant|long)\":%d%%|%llu%%, \"fps\":%d, \"hw_time_per_frame_avg\":%llu, \"hw_time_per_frame_cur\":%u, \"status:%s\"}\n", i, s_vpu_usage_info.vpu_open_ref_count[i],
         s_vpu_usage_info.vpu_instant_usage[i], s_vpu_usage_info.vpu_total_time_in_ms[i]?(s_vpu_usage_info.vpu_working_time_in_ms[i]*100/s_vpu_usage_info.vpu_total_time_in_ms[i]):0,
-        s_vpu_usage_info.vpu_realtime_fps[i], atomic_read(&s_vpu_usage_info.vpu_busy_status[i]) > 0 ? "Engaged" : "IDLE");
+        s_vpu_usage_info.vpu_realtime_fps[i],
+        s_vpu_usage_info.vpu_stat_frames_total[i]?(s_vpu_usage_info.vpu_stat_cycles_total[i]*1000000ULL/s_vpu_stat_cycles_hz[i]/s_vpu_usage_info.vpu_stat_frames_total[i]):0,
+        s_vpu_usage_info.vpu_hw_time_per_frame_cur[i],
+        atomic_read(&s_vpu_usage_info.vpu_busy_status[i]) > 0 ? "Engaged" : "IDLE");
 
     for (j = 0; j < s_vpu_usage_info.vpu_open_ref_count[i]; j++) {
         channel_info info = s_vpu_usage_info.vpu_channel_info[i][j];
@@ -1526,9 +1677,12 @@ static int vpuinfo_show(struct seq_file *m, void *v)
     // decoder
     for(i = 1; i < MAX_NUM_VPU_CORE; i++) {
 
-        seq_printf(m, "{\"vdec_coreid\":%d, \"link_num\":%d, \"usage(instant|long)\":%d%%|%llu%%, \"fps\":%d, \"status:%s\"}\n", i, s_vpu_usage_info.vpu_open_ref_count[i], \
+        seq_printf(m, "{\"vdec_coreid\":%d, \"link_num\":%d, \"usage(instant|long)\":%d%%|%llu%%, \"fps\":%d, \"hw_time_per_frame_avg\":%llu, \"hw_time_per_frame_cur\":%u, \"status:%s\"}\n", i, s_vpu_usage_info.vpu_open_ref_count[i], \
                 s_vpu_usage_info.vpu_instant_usage[i], s_vpu_usage_info.vpu_total_time_in_ms[i]?(s_vpu_usage_info.vpu_working_time_in_ms[i]*100/s_vpu_usage_info.vpu_total_time_in_ms[i]):0, \
-                s_vpu_usage_info.vpu_realtime_fps[i], atomic_read(&s_vpu_usage_info.vpu_busy_status[i]) > 0 ? "Engaged" : "IDLE");
+                s_vpu_usage_info.vpu_realtime_fps[i], \
+                s_vpu_usage_info.vpu_stat_frames_total[i]?(s_vpu_usage_info.vpu_stat_cycles_total[i]*1000000ULL/s_vpu_stat_cycles_hz[i]/s_vpu_usage_info.vpu_stat_frames_total[i]):0, \
+                s_vpu_usage_info.vpu_hw_time_per_frame_cur[i], \
+                atomic_read(&s_vpu_usage_info.vpu_busy_status[i]) > 0 ? "Engaged" : "IDLE");
 
 
         for(vdec_chn_idx = 0, vdec_instance_num = 0; vdec_chn_idx < MAX_NUM_INSTANCE; vdec_chn_idx++) {
@@ -1776,12 +1930,61 @@ void vpu_clk_put(struct clk *clk)
 void vpu_clk_enable(int core_idx)
 {
     int i = 0;
+    struct clk **clk_arr = NULL;
+
     if (core_idx == 0) {
-        for (i = 0; i < 3; i++) {
-            if (!__clk_is_enabled(vpu_pw_ctl.ve_clk[i]))
-                clk_prepare_enable(vpu_pw_ctl.ve_clk[i]);
-        }
-    } else if (core_idx == 1) {
+#if defined(MEDIA_V3)
+        /* cv84x6: SRC0/1/2+AXI+FAB_1P2G shared with JPEG via one dts node; CCF merges enable_count. */
+        for (i = 0; i < 3; i++)
+            clk_prepare_enable(vpu_pw_ctl.ve_clk[i]);
+        clk_prepare_enable(vpu_pw_ctl.ve_axi_clk);
+        clk_prepare_enable(vpu_pw_ctl.ve_fab_1p2g);
+        /* fab_200m: vesys reg-bus clk, always-on (gating hangs the board). */
+        if (!IS_ERR_OR_NULL(vpu_pw_ctl.ve_fab_200m) &&
+            !__clk_is_enabled(vpu_pw_ctl.ve_fab_200m))
+            clk_prepare_enable(vpu_pw_ctl.ve_fab_200m);
+#else
+        /* cv186x: ve_clk[] are VE-private gates (ve_src0/ve_src1/apb_vesys_ve),
+         * safe to gate on demand. Plain paired calls — no __clk_is_enabled
+         * guards: the bootloader leaves the gates on with CCF count 0, so a
+         * guarded enable is a no-op while the guarded disable still fires and
+         * drives the enable_count negative ("already disabled" splat).
+         * ve_axi_vesys (the shared VE/JPEG bus gate) is deliberately not
+         * managed here; the bootloader leaves it on. */
+        for (i = 0; i < 3; i++)
+            clk_prepare_enable(vpu_pw_ctl.ve_clk[i]);
+#endif
+        return;
+    }
+
+#if defined(MEDIA_V3)
+    /* cv84x6: core 1..4 are independent VD cores */
+    switch (core_idx) {
+    case 1:
+        clk_arr = vpu_pw_ctl.vd_core0_clk;
+        break;
+    case 2:
+        clk_arr = vpu_pw_ctl.vd_core1_clk;
+        break;
+    case 3:
+        clk_arr = vpu_pw_ctl.vd_core2_clk;
+        break;
+    case 4:
+        clk_arr = vpu_pw_ctl.vd_core3_clk;
+        break;
+    default:
+        return;
+    }
+    /* cv84x6: VD domain gates are shared with the VPSS t-cores, which hold
+     * the same gates through CCF (vpss declares vdN src0/1/2/axi0/fab_1p2g
+     * per domain and claims them per miscdev session). Plain paired calls —
+     * CCF enable_count arbitrates "any consumer on => gate on, all retired
+     * => gate off". fab_200m stays always-on (claimed in vpu_register_clk). */
+    for (i = 0; i < 4; i++)
+        clk_prepare_enable(clk_arr[i]);
+    clk_prepare_enable(vpu_pw_ctl.vd_fab_1p2g[core_idx - 1]);
+#else
+    if (core_idx == 1) {
         for (i = 0; i < 4; i++) {
             if (!__clk_is_enabled(vpu_pw_ctl.vd_core0_clk[i]))
                 clk_prepare_enable(vpu_pw_ctl.vd_core0_clk[i]);
@@ -1792,18 +1995,54 @@ void vpu_clk_enable(int core_idx)
                 clk_prepare_enable(vpu_pw_ctl.vd_core1_clk[i]);
         }
     }
+#endif
 }
 
 void vpu_clk_disable(int core_idx)
 {
     int i;
-    if (core_idx == 0) {
-        for (i = 0; i < 3; i++) {
-            if (__clk_is_enabled(vpu_pw_ctl.ve_clk[i]))
-                clk_disable_unprepare(vpu_pw_ctl.ve_clk[i]);
-        }
+    struct clk **clk_arr = NULL;
 
-    } else if (core_idx == 1){
+    if (core_idx == 0) {
+#if defined(MEDIA_V3)
+        /* paired disable of the 5 shared gates; fab_200m stays always-on. */
+        clk_disable_unprepare(vpu_pw_ctl.ve_fab_1p2g);
+        clk_disable_unprepare(vpu_pw_ctl.ve_axi_clk);
+        for (i = 0; i < 3; i++)
+            clk_disable_unprepare(vpu_pw_ctl.ve_clk[i]);
+#else
+        /* cv186x: plain paired disable (cf. vpu_clk_enable()). */
+        for (i = 0; i < 3; i++)
+            clk_disable_unprepare(vpu_pw_ctl.ve_clk[i]);
+#endif
+        return;
+    }
+
+#if defined(MEDIA_V3)
+    /* cv84x6: paired disable of the 5 session gates; CCF keeps them physically
+     * on while the VPSS side still holds a reference. vpu_top_reset() has
+     * already run in vpu_op_close() before this. fab_200m stays always-on. */
+    switch (core_idx) {
+    case 1:
+        clk_arr = vpu_pw_ctl.vd_core0_clk;
+        break;
+    case 2:
+        clk_arr = vpu_pw_ctl.vd_core1_clk;
+        break;
+    case 3:
+        clk_arr = vpu_pw_ctl.vd_core2_clk;
+        break;
+    case 4:
+        clk_arr = vpu_pw_ctl.vd_core3_clk;
+        break;
+    default:
+        return;
+    }
+    clk_disable_unprepare(vpu_pw_ctl.vd_fab_1p2g[core_idx - 1]);
+    for (i = 0; i < 4; i++)
+        clk_disable_unprepare(clk_arr[i]);
+#else
+    if (core_idx == 1){
         for (i = 0; i < 4; i++) {
             if (__clk_is_enabled(vpu_pw_ctl.vd_core0_clk[i]))
                 clk_disable_unprepare(vpu_pw_ctl.vd_core0_clk[i]);
@@ -1814,6 +2053,7 @@ void vpu_clk_disable(int core_idx)
                 clk_disable_unprepare(vpu_pw_ctl.vd_core1_clk[i]);
         }
     }
+#endif
 }
 
 int vpu_get_suspend_state(void)

@@ -12,7 +12,7 @@ obj-m += $(CVIARCH_L)_vpss.o
 ccflags-y += -I$(PWD)/chip/$(CVIARCH_L)/ -I$(PWD)/common/
 ccflags-y += -I$(PWD)/../include/common/uapi/
 ifeq ($(CHIP), cv84x6)
-ccflags-y += -DCV84X6
+ccflags-y += -DMEDIA_V3
 ccflags-y += -I$(PWD)/../include/chip/cv84x6/uapi/
 endif
 ccflags-y += -I$(PWD)/../include/chip/$(CVIARCH_L)/uapi/

@@ -26,6 +26,15 @@
 #define MAX_FRAME_JPU                   4 // the number of frame buffers for JPEG
 #endif
 
+/* Tick counter clock in MHz = cclk of JPEG cores.
+ * X2 cv84x6 (MEDIA_V3): 800M (ND bin keeps 800M, chip-side decision).
+ * A2 cv186x: clk_vesys_jpeg_* 650M. */
+#ifdef MEDIA_V3
+#define JPU_STAT_CYCLES_MHZ             800
+#else
+#define JPU_STAT_CYCLES_MHZ             650
+#endif
+
 #define MAX_JPEG_INST_HANDLE_SIZE       64
 
 #define JPU_FRAME_ENDIAN                JDI_LITTLE_ENDIAN

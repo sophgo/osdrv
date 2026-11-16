@@ -105,7 +105,7 @@ prepare:
 fb: base $(FB_DEP)
 	@$(call MAKE_KO, ${INTERDRV_PATH}/${@})
 
-base:
+base: | prepare
 	@$(call MAKE_KO, ${INTERDRV_PATH}/${@})
 
 # audio:
@@ -177,7 +177,7 @@ snsr_i2c: base
 cif: base
 	@$(call MAKE_KO, ${INTERDRV_PATH}/${@})
 
-sys:
+sys: base
 	@$(call MAKE_KO, ${INTERDRV_PATH}/${@})
 
 vpss: base
@@ -207,7 +207,7 @@ vc_drv:
 rtos_cmdqu:
 	@$(call MAKE_KO, ${INTERDRV_PATH}/${@})
 
-2d_engine:
+2d_engine: base sys
 	@$(call MAKE_KO, ${INTERDRV_PATH}/${@})
 
 dpu: base

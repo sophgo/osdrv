@@ -610,8 +610,18 @@ static int LANE_IS_FRIST(uint16_t phy_mode, short lane_num, unsigned int devno)
 #define PSD_CTRL_OFFSET(n)	((5 - n) * 8)
 
 #ifndef FPGA_PORTING
-static int _cif_set_clk_buffer(struct cif_ctx *ctx, int clk_port, int min_port, int max_port)
+static int _cif_set_clk_buffer(struct cif_dev *dev, struct cif_ctx *ctx,
+			       int clk_port, int min_port, int max_port)
 {
+	uint32_t keep_bits = 0;
+	int i;
+
+	for (i = 0; i < MAX_LINK_NUM; i++) {
+		if (&dev->link[i].cif_ctx != ctx)
+			keep_bits |= dev->link[i].cif_ctx.clk_dir_bits;
+	}
+	cif_clr_clk_dir(ctx, keep_bits);
+
 	if (ctx->phy_mode == 0) {
 		if (clk_port == 0) {
 			if (max_port == 5) {
@@ -1036,7 +1046,7 @@ static int _cif_set_attr_mipi(struct cif_dev *dev,
 	 * 6. When clock is between 3~5 but data is not, direction is P1->P0.
 	 */
 #ifndef FPGA_PORTING
-	if (_cif_set_clk_buffer(ctx, clk_port, min_port, max_port) != 0) {
+	if (_cif_set_clk_buffer(dev, ctx, clk_port, min_port, max_port) != 0) {
 		return -EINVAL;
 	}
 	if (min_port >= 0 && max_port < 2) {
@@ -1298,7 +1308,7 @@ static int _cif_set_attr_sublvds(struct cif_dev *dev,
 	 * 6. When clock is between 3~5 but data is not, direction is P1->P0.
 	 */
 #ifndef FPGA_PORTING
-	if (_cif_set_clk_buffer(ctx, clk_port, min_port, max_port) != 0) {
+	if (_cif_set_clk_buffer(dev, ctx, clk_port, min_port, max_port) != 0) {
 		return -EINVAL;
 	}
 	if (min_port >= 0 && max_port < 2) {
@@ -1552,7 +1562,7 @@ static int _cif_set_attr_hispi(struct cif_dev *dev,
 	 * 6. When clock is between 3~5 but data is not, direction is P1->P0.
 	 */
 #ifndef FPGA_PORTING
-	if (_cif_set_clk_buffer(ctx, clk_port, min_port, max_port) != 0) {
+	if (_cif_set_clk_buffer(dev, ctx, clk_port, min_port, max_port) != 0) {
 		return -EINVAL;
 	}
 	if (min_port >= 0 && max_port < 2) {

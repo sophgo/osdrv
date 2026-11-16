@@ -775,10 +775,10 @@ static int32_t _vb_qbuf(mmf_chn_s chn, enum chn_type_e chn_type, struct vb_jobs_
 		FIFO_PUSH(&jobs->waitq, vb);
 		up(&jobs->sem);
 	}
-	mutex_unlock(&jobs->lock);
-
 	atomic_fetch_add(1, &vb->usr_cnt);
 	atomic_long_fetch_or(BIT(chn.mod_id), &vb->mod_ids);
+	mutex_unlock(&jobs->lock);
+
 	return ret;
 }
 

@@ -78,7 +78,7 @@ struct vpss_core {
 	u32 start_cnt;
 	u32 int_cnt;
 	u16 timeout_cnt;
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	u32 sysc_cap_st_val;
 	u32 sysc_cap_end_val;
 	u32 sysc_cap_dur_val[1000];

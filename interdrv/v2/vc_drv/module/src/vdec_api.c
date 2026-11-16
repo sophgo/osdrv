@@ -927,7 +927,7 @@ static int get_outputinfo(DECODER_HANDLE *pst_handle, int timeout)
             frame_info.pic_type = pst_handle->output_info->picType;
             frame_info.interlaced_frame = pst_handle->output_info->interlacedFrame;
             frame_info.decode_hwtime =
-                (pst_handle->output_info->decDecodeEndTick - pst_handle->output_info->decHostCmdTick)*cycle_per_tick/(VPU_STAT_CYCLES_CLK/1000000);
+                (pst_handle->output_info->decDecodeEndTick - pst_handle->output_info->decHostCmdTick)*cycle_per_tick/(VDEC_STAT_CYCLES_CLK/1000000);
             Queue_Enqueue(pst_handle->display_frame, &frame_info);
 
             if(pst_handle->open_param->bitstreamMode == BS_MODE_PIC_END) {

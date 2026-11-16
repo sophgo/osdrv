@@ -10,8 +10,8 @@
 
 #define YRATIO_SCALE         100
 #define VPSS_CMDQ_BUF_SIZE (0x8000)
-#ifdef CV84X6
-#define VPSS_WORK_MAX        13
+#ifdef MEDIA_V3
+#define VPSS_WORK_MAX        12
 #else
 #define VPSS_WORK_MAX        8
 #endif

@@ -1413,7 +1413,13 @@ RetCode Wave5VpuDecGetResult(CodecInst* instance, DecOutputInfo* result)
         // No remaining command. Reset frame cycle.
         pDecInfo->firstCycleCheck = FALSE;
     }
-    vdi_stat_hwcycles(instance->coreIdx, result->DecodedCycle);
+    /* Hardware busy time per frame = frameCycle: chain (prev end -> this end)
+     * with idle skip, provided by the code above. Pipeline stages overlap
+     * under load, so seek+parse+decode sums overcount (measured x1.73 at 8
+     * instances). Skip frames keep a stale frameCycle; drop outliers too. */
+    if (result->indexFrameDecodedForTiled != -1 &&
+        result->frameCycle <= 100000000)
+        vdi_stat_hwcycles(instance->coreIdx, result->frameCycle);
     return RETCODE_SUCCESS;
 }
 
@@ -3320,7 +3326,11 @@ RetCode Wave5VpuEncGetResult(CodecInst* instance, EncOutputInfo* result)
     result->prepareCycle = (result->encPrepareEndTick    - result->encPrepareStartTick) * pEncInfo->cyclePerTick;
     result->processing   = (result->encProcessingEndTick - result->encProcessingStartTick) * pEncInfo->cyclePerTick;
     result->EncodedCycle = (result->encEncodeEndTick     - result->encEncodeStartTick) * pEncInfo->cyclePerTick;
-    vdi_stat_hwcycles(coreIdx, result->processing);
+    /* Hardware busy time per frame = frameCycle: chain (prev end -> this end)
+     * with idle skip, provided by the code above. Stage sums overcount under
+     * pipeline overlap; drop wrap/residue outliers (measured 1691s samples). */
+    if (result->frameCycle <= 100000000)
+        vdi_stat_hwcycles(coreIdx, result->frameCycle);
     return RETCODE_SUCCESS;
 }
 

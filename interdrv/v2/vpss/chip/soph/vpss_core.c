@@ -42,7 +42,7 @@ u32 vpss_log_lv = DBG_WARN;
 
 static atomic_t open_count = ATOMIC_INIT(0);
 struct device *device;
-#ifdef CV84X6
+#ifdef MEDIA_V3
 #define REG_NUM 5
 int hw_mask = 0x1fff; //default vpss_t + vpss_d
 static const char *const vpss_name[] = {"vpss_t0", "vpss_t1", "vpss_t2",
@@ -50,20 +50,34 @@ static const char *const vpss_name[] = {"vpss_t0", "vpss_t1", "vpss_t2",
 										"vpss_t6", "vpss_t7", "vpss_t8",
 										"vpss_t9", "vpss_t10", "vpss_t11",
 										"vpss_d"};
+/* cv84x6: the 12 t-cores live in 4 VD domains; the domain gates are shared
+ * with the VD decoder (vc_drv). They are held per domain, not per core, and
+ * claimed/released per miscdev session -- CCF enable_count arbitrates with
+ * the vc_drv side ("any consumer on => gate on, all retired => gate off").
+ * fab_200m is deliberately absent: reg-bus clk, kept always-on by vc_drv. */
+#define VD_DOMAIN_NUM 4
+#define VD_CLK_NUM    5 /* src0, src1, src2, axi0, fab_1p2g */
+static const char *const vd_clk_name[VD_DOMAIN_NUM][VD_CLK_NUM] = {
+	{"clk_vd0_src0", "clk_vd0_src1", "clk_vd0_src2", "clk_vd0_axi0", "clk_vd0_fab_1p2g"},
+	{"clk_vd1_src0", "clk_vd1_src1", "clk_vd1_src2", "clk_vd1_axi0", "clk_vd1_fab_1p2g"},
+	{"clk_vd2_src0", "clk_vd2_src1", "clk_vd2_src2", "clk_vd2_axi0", "clk_vd2_fab_1p2g"},
+	{"clk_vd3_src0", "clk_vd3_src1", "clk_vd3_src2", "clk_vd3_axi0", "clk_vd3_fab_1p2g"},
+};
+static struct clk *vd_clk[VD_DOMAIN_NUM][VD_CLK_NUM];
 static const char *const vpss_clk_name[VPSS_MAX][3] = {
-				{"clk_vd0_sys2", "clk_vd0_apb_vpss0", "clk_vpss_t0"},
-				{"clk_vd0_sys2", "clk_vd0_apb_vpss1", "clk_vpss_t1"},
-				{"clk_vd0_sys2", "clk_vd0_apb_vpss2", "clk_vpss_t2"},
-				{"clk_vd1_sys2", "clk_vd1_apb_vpss0", "clk_vpss_t3"},
-				{"clk_vd1_sys2", "clk_vd1_apb_vpss1", "clk_vpss_t4"},
-				{"clk_vd1_sys2", "clk_vd1_apb_vpss2", "clk_vpss_t5"},
-				{"clk_vd2_sys2", "clk_vd2_apb_vpss0", "clk_vpss_t6"},
-				{"clk_vd2_sys2", "clk_vd2_apb_vpss1", "clk_vpss_t7"},
-				{"clk_vd2_sys2", "clk_vd2_apb_vpss2", "clk_vpss_t8"},
-				{"clk_vd3_sys2", "clk_vd3_apb_vpss0", "clk_vpss_t9"},
-				{"clk_vd3_sys2", "clk_vd3_apb_vpss1", "clk_vpss_t10"},
-				{"clk_vd3_sys2", "clk_vd3_apb_vpss2", "clk_vpss_t11"},
-				{"clk_vo_sys1", NULL, "clk_vpss_d0"}};
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{NULL, NULL, NULL},
+				{"clk_vo_sys1", NULL, "clk_vo_vpss0"}};
 #else
 #define REG_NUM 4
 int hw_mask = 0x3ff; //default vpss_v + vpss_t + vpss_d
@@ -88,7 +102,7 @@ module_param(vpss_log_lv, int, 0644);
 
 module_param(hw_mask, int, 0644);
 
-#ifdef CV84X6
+#ifdef MEDIA_V3
 u32 get_diff_in_us(struct timespec64 t1, struct timespec64 t2)
 {
 	struct timespec64 ts_delta = timespec64_sub(t2, t1);
@@ -129,7 +143,7 @@ static void vpss_timer_core_update(void *data)
 		pre_int[i] = dev->vpss_cores[i].int_cnt;
 	}
 }
-#ifndef CV84X6
+#ifndef MEDIA_V3
 int vpss_core_cb(void *dev, enum enum_modules_id caller, u32 cmd, void *arg)
 {
 	//struct vpss_device *vpss_dev = (struct vpss_device *)dev;
@@ -373,6 +387,64 @@ static irqreturn_t vpss_isr(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+#ifdef MEDIA_V3
+/* Shared VD-domain gates (src0/1/2, axi0, fab_1p2g) x 4 domains. Every path
+ * (probe temp power, session open/release, suspend/resume) goes through
+ * these helpers so prepare/enable stay strictly paired and CCF enable_count
+ * arbitrates the sharing with the vc_drv side. */
+static void vpss_vd_clk_acquire_all(void)
+{
+	int i, j;
+
+	for (i = 0; i < VD_DOMAIN_NUM; ++i) {
+		for (j = 0; j < VD_CLK_NUM; ++j) {
+			if (IS_ERR_OR_NULL(vd_clk[i][j]))
+				continue;
+			clk_prepare_enable(vd_clk[i][j]);
+		}
+	}
+}
+
+static void vpss_vd_clk_release_all(void)
+{
+	int i, j;
+
+	for (i = 0; i < VD_DOMAIN_NUM; ++i) {
+		for (j = 0; j < VD_CLK_NUM; ++j) {
+			if (IS_ERR_OR_NULL(vd_clk[i][j]))
+				continue;
+			clk_disable_unprepare(vd_clk[i][j]);
+		}
+	}
+}
+
+static void vpss_vd_clk_disable_all(void)
+{
+	int i, j;
+
+	for (i = 0; i < VD_DOMAIN_NUM; ++i) {
+		for (j = 0; j < VD_CLK_NUM; ++j) {
+			if (IS_ERR_OR_NULL(vd_clk[i][j]))
+				continue;
+			clk_disable(vd_clk[i][j]);
+		}
+	}
+}
+
+static void vpss_vd_clk_enable_all(void)
+{
+	int i, j;
+
+	for (i = 0; i < VD_DOMAIN_NUM; ++i) {
+		for (j = 0; j < VD_CLK_NUM; ++j) {
+			if (IS_ERR_OR_NULL(vd_clk[i][j]))
+				continue;
+			clk_enable(vd_clk[i][j]);
+		}
+	}
+}
+#endif
+
 static void vpss_dev_init(struct vpss_device *dev)
 {
 	u8 i;
@@ -381,6 +453,11 @@ static void vpss_dev_init(struct vpss_device *dev)
 	/* initialize locks */
 	spin_lock_init(&dev->lock);
 
+#ifdef MEDIA_V3
+	/* probe-time temporary power for sclr_ctrl_init(); fully released below
+	 * — runtime gating is session-scoped (vpss_open/vpss_release). */
+	vpss_vd_clk_acquire_all();
+#endif
 	for (i = 0; i < VPSS_MAX; ++i) {
 		core = &dev->vpss_cores[i];
 		core->vpss_type = i;
@@ -408,6 +485,9 @@ static void vpss_dev_init(struct vpss_device *dev)
 		if (core->clk_vpss)
 			clk_disable(core->clk_vpss);
 	}
+#ifdef MEDIA_V3
+	vpss_vd_clk_release_all();
+#endif
 
 	vpss_hal_init(dev);
 	vpss_init();
@@ -422,6 +502,12 @@ static void vpss_dev_deinit(struct vpss_device *dev)
 	vpss_deinit();
 	vpss_hal_deinit();
 
+#ifdef MEDIA_V3
+	/* unbalanced unload (session still open) — drop the session claim so
+	 * the shared gates don't leak a reference past module removal. */
+	if (atomic_read(&open_count) > 0)
+		vpss_vd_clk_release_all();
+#endif
 	for (i = 0; i < VPSS_MAX; ++i) {
 		core = &dev->vpss_cores[i];
 
@@ -433,7 +519,7 @@ static void vpss_dev_deinit(struct vpss_device *dev)
 			clk_unprepare(core->clk_vpss);
 	}
 }
-#ifndef CV84X6
+#ifndef MEDIA_V3
 static void vpss_set_sys_config(void)
 {
 	vi_sys_set_offline(VI_SYS_AXI_BUS_VPSS0, true);
@@ -488,7 +574,7 @@ static int vpss_init_resources(struct platform_device *pdev)
 	}
 	sclr_set_base_addr(reg_base);
 
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	if ((hw_mask & 0x10000) == 0x10000)
 		sclr_sysc_cap_enable(0);
 #endif
@@ -509,11 +595,14 @@ static int vpss_init_resources(struct platform_device *pdev)
 	}
 
 	/* clk */
-#if 0
 	for (i = 0; i < VPSS_MAX; ++i) {
-		dev->vpss_cores[i].clk_src = devm_clk_get(&pdev->dev, vpss_clk_name[i][0]);
-		if (IS_ERR(dev->vpss_cores[i].clk_src)) {
-			pr_err("Cannot get source clk for vpss%d\n", i);
+		if (vpss_clk_name[i][0]) {
+			dev->vpss_cores[i].clk_src = devm_clk_get(&pdev->dev, vpss_clk_name[i][0]);
+			if (IS_ERR(dev->vpss_cores[i].clk_src)) {
+				pr_err("Cannot get source clk for vpss%d\n", i);
+				dev->vpss_cores[i].clk_src = NULL;
+			}
+		} else {
 			dev->vpss_cores[i].clk_src = NULL;
 		}
 
@@ -527,10 +616,30 @@ static int vpss_init_resources(struct platform_device *pdev)
 			dev->vpss_cores[i].clk_apb = NULL;
 		}
 
-		dev->vpss_cores[i].clk_vpss = devm_clk_get(&pdev->dev, vpss_clk_name[i][2]);
-		if (IS_ERR(dev->vpss_cores[i].clk_vpss)) {
-			pr_err("Cannot get clk for vpss%d\n", i);
+		if (vpss_clk_name[i][2]) {
+			dev->vpss_cores[i].clk_vpss = devm_clk_get(&pdev->dev, vpss_clk_name[i][2]);
+			if (IS_ERR(dev->vpss_cores[i].clk_vpss)) {
+				pr_err("Cannot get clk for vpss%d\n", i);
+				dev->vpss_cores[i].clk_vpss = NULL;
+			}
+		} else {
 			dev->vpss_cores[i].clk_vpss = NULL;
+		}
+	}
+
+#ifdef MEDIA_V3
+	/* Domain gates shared with the VD decoder; hard-fail so a dtb/ko
+	 * mismatch (missing clock-names) shows up at probe instead of later
+	 * as an unbalanced session claim. */
+	for (i = 0; i < VD_DOMAIN_NUM; ++i) {
+		int j;
+
+		for (j = 0; j < VD_CLK_NUM; ++j) {
+			vd_clk[i][j] = devm_clk_get(&pdev->dev, vd_clk_name[i][j]);
+			if (IS_ERR(vd_clk[i][j])) {
+				dev_err(&pdev->dev, "Cannot get %s\n", vd_clk_name[i][j]);
+				return -ENODEV;
+			}
 		}
 	}
 #endif
@@ -558,6 +667,11 @@ static int vpss_open(struct inode *inode, struct file *filep)
 		TRACE_VPSS(DBG_INFO, "vpss_open: open %d times\n", i);
 		return 0;
 	}
+
+#ifdef MEDIA_V3
+	/* first open claims the shared VD-domain gates for the whole session */
+	vpss_vd_clk_acquire_all();
+#endif
 
 	for (i = 0; i < VPSS_MAX; ++i) {
 		core = &dev->vpss_cores[i];
@@ -589,7 +703,7 @@ static int vpss_release(struct inode *inode, struct file *filep)
 		TRACE_VPSS(DBG_INFO, "vpss_close: open %d times\n", i);
 		return 0;
 	}
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	vpss_release_grp();
 #endif
 	vpss_mode_deinit();
@@ -603,6 +717,11 @@ static int vpss_release(struct inode *inode, struct file *filep)
 		if (core->clk_apb)
 			clk_disable(core->clk_apb);
 	}
+
+#ifdef MEDIA_V3
+	/* last close drops the session claim on the shared VD-domain gates */
+	vpss_vd_clk_release_all();
+#endif
 
 	return 0;
 }
@@ -683,6 +802,8 @@ static int vpss_probe(struct platform_device *pdev)
 		goto err_proc;
 	}
 
+	vpss_bw_init();
+
 	for (i = 0; i < VPSS_MAX; ++i) {
 		if (devm_request_irq(&pdev->dev, dev->vpss_cores[i].irq_num, vpss_isr, IRQF_SHARED,
 			vpss_name[i], &dev->vpss_cores[i])) {
@@ -691,7 +812,7 @@ static int vpss_probe(struct platform_device *pdev)
 			goto err_irq;
 		}
 	}
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	/* scaler register cb */
 	if (vpss_core_register_cb(dev)) {
 		dev_err(&pdev->dev, "Failed to register vpss cb, err %d\n", rc);
@@ -700,7 +821,7 @@ static int vpss_probe(struct platform_device *pdev)
 #endif
 
 	vpss_dev_init(dev);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	vpss_set_sys_config();
 #endif
 
@@ -717,6 +838,7 @@ static int vpss_probe(struct platform_device *pdev)
 err_irq:
 	vpss_proc_remove(dev);
 	vpp_proc_remove(dev);
+	vpss_bw_exit();
 err_proc:
 	misc_deregister(&dev->miscdev);
 err_dev:
@@ -746,7 +868,7 @@ static int vpss_remove_ex(struct platform_device *pdev)
 	}
 
 	vpss_dev_deinit(dev);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	if (vpss_core_rm_cb()) {
 		dev_err(&pdev->dev, "Failed to rm vpss cb\n");
 	}
@@ -756,6 +878,7 @@ static int vpss_remove_ex(struct platform_device *pdev)
 
 	vpss_proc_remove(dev);
 	vpp_proc_remove(dev);
+	vpss_bw_exit();
 	misc_deregister(&dev->miscdev);
 	dev_set_drvdata(&pdev->dev, NULL);
 	sclr_deinit_sys_top_addr();
@@ -792,6 +915,12 @@ static int vpss_suspend(struct device *dev)
 
 	/*step 3 turn off clock*/
 	vpss_clk_disable();
+#ifdef MEDIA_V3
+	/* shared VD gates: bare disable (prepare kept) only while a session
+	 * holds them; with no session they are already off. */
+	if (atomic_read(&open_count) > 0)
+		vpss_vd_clk_disable_all();
+#endif
 
 	TRACE_VPSS(DBG_WARN, "vpss suspended\n");
 	return 0;
@@ -806,7 +935,13 @@ static int vpss_resume(struct device *dev)
 
 	/*step 1 turn on clock*/
 	vpss_clk_enable();
-#ifndef CV84X6
+#ifdef MEDIA_V3
+	if (atomic_read(&open_count) > 0)
+		vpss_vd_clk_enable_all();
+	else
+		vpss_vd_clk_acquire_all(); /* temp power for the re-init below */
+#endif
+#ifndef MEDIA_V3
 	vpss_set_sys_config();
 #endif
 
@@ -826,6 +961,11 @@ static int vpss_resume(struct device *dev)
 			TRACE_VPSS(DBG_INFO, "vpss-%d init done\n", i);
 		}
 	}
+
+#ifdef MEDIA_V3
+	if (atomic_read(&open_count) == 0)
+		vpss_vd_clk_release_all(); /* drop the temp power */
+#endif
 
 	/*step 3 resume envent_handlers*/
 	ret = vpss_resume_handler();

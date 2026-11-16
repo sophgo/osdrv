@@ -52,7 +52,7 @@ struct vpss_stitch_data {
 	wait_queue_head_t wait;
 	unsigned char flag;
 };
-#ifndef CV84X6
+#ifndef MEDIA_V3
 struct vpss_jobs_ctx {
 	struct vb_jobs_t ins;
 	struct vb_jobs_t outs[VPSS_MAX_CHN_NUM];
@@ -119,7 +119,7 @@ static atomic_t g_timer_added = ATOMIC_INIT(0);
 //global lock
 static struct mutex g_vpss_lock;
 static struct semaphore g_vpss_core_sem;
-#ifndef CV84X6
+#ifndef MEDIA_V3
 static inline signed int check_vpss_grp_created(vpss_grp grp)
 {
 	if (!g_vpss_ctx[grp] || !g_vpss_ctx[grp]->is_created) {
@@ -169,7 +169,7 @@ static void vpss_notify_wkup_evt(void)
 static void vpss_wkup_frame_done_handle(void *pdata)
 {
 	struct vpss_job *job = container_of(pdata, struct vpss_job, data);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	if(!job->cfg.grp_cfg.bm_scene)
 		queue_work(g_vpss_workqueue, &job->job_work);
 	else
@@ -180,7 +180,7 @@ static void vpss_wkup_frame_done_handle(void *pdata)
 		wake_up(&data->wait);
 	}
 }
-#ifndef CV84X6
+#ifndef MEDIA_V3
 struct vpss_ctx **vpss_get_ctx(void)
 {
 	return g_vpss_ctx;
@@ -562,6 +562,17 @@ static void _release_vpss_waitq(mmf_chn_s chn, enum chn_type_e chn_type)
 
 	if (blk_grp != VB_INVALID_HANDLE)
 		vb_release_block(blk_grp);
+}
+
+static void _vpss_clear_in_waitq(vpss_grp grp_id)
+{
+	mmf_chn_s chn = {.mod_id = ID_VPSS, .dev_id = grp_id, .chn_id = 0};
+	struct vb_jobs_t *jobs = &g_vpss_vb_jobs[grp_id].ins;
+
+	while (!base_mod_jobs_waitq_empty(jobs))
+		_release_vpss_waitq(chn, CHN_TYPE_IN);
+	while (!down_trylock(&jobs->sem))
+		;
 }
 
 static void _vpss_online_set_mlv_info(struct vb_s *vb)
@@ -1287,7 +1298,7 @@ static signed int commit_hw_settings(struct vpss_ctx *ctx)
 #endif
 static void _update_vpss_chn_real_frame_rate(struct timer_list *timer)
 {
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	int i, j;
 	unsigned long long duration, cur_time_us;
 	struct timespec64 cur_time;
@@ -1315,7 +1326,7 @@ static void _update_vpss_chn_real_frame_rate(struct timer_list *timer)
 
 	mod_timer(&timer_proc, jiffies + msecs_to_jiffies(1000));
 }
-#ifndef CV84X6
+#ifndef MEDIA_V3
 /* _vpss_chl_frame_rate_ctrl: dynamically disabled chn per frame-rate-ctrl
  *
  * @param proc_ctx: the frame statics for reference
@@ -2424,6 +2435,8 @@ signed int vpss_reset_grp(vpss_grp grp_id)
 	ctx = g_vpss_ctx[grp_id];
 	vpss_stop_grp(grp_id);
 	mutex_lock(&ctx->lock);
+	if (!ctx->online_from_isp)
+		_vpss_clear_in_waitq(grp_id);
 	memset(ctx->chn_cfgs, 0, sizeof(struct vpss_chn_cfg) * VPSS_MAX_CHN_NUM);
 	memset(&g_vpss_ext_ctx[grp_id], 0, sizeof(g_vpss_ext_ctx[grp_id]));
 	_vpss_grp_raram_init(grp_id);
@@ -4466,7 +4479,7 @@ signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
 		vpss_hal_remove_job(job);
 	}
 
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	if (ret == 0 &&
 		(grp_hw_cfg->pixelformat == PIXEL_FORMAT_NV12 ||
 		 grp_hw_cfg->pixelformat == PIXEL_FORMAT_NV21) &&
@@ -4479,7 +4492,7 @@ signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
 
 	return ret;
 }
-#ifndef CV84X6
+#ifndef MEDIA_V3
 signed int vpss_set_vivpss_mode(const vi_vpss_mode_s *mode)
 {
 	memcpy(&g_vi_vpss_mode, mode, sizeof(g_vi_vpss_mode));
@@ -4510,12 +4523,12 @@ void vpss_get_mlv_info(unsigned char snr_num, struct mlv_i_s *p_m_lv_i)
 #endif
 void vpss_mode_init(void)
 {
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	unsigned char i, j;
 	proc_amp_ctrl_s ctrl;
 #endif
 	mutex_lock(&g_vpss_lock);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	for (i = 0; i < VPSS_MAX_GRP_NUM; ++i) {
 		for (j = PROC_AMP_BRIGHTNESS; j < PROC_AMP_MAX; ++j) {
 			vpss_get_proc_amp_ctrl(j, &ctrl);
@@ -4550,7 +4563,7 @@ void register_timer_fun(vpss_timer_cb cb, void *data)
 
 void vpss_init(void)
 {
-#ifndef CV84X6
+#ifndef MEDIA_V3
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0))
 	int ret;
 	struct sched_param tsk = {
@@ -4566,7 +4579,7 @@ void vpss_init(void)
 	base_register_recv_cb(ID_VPSS, vpss_grp_qbuf);
 #endif
 	mutex_init(&g_vpss_lock);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	init_waitqueue_head(&g_vpss_hdl_ctx.wait);
 	spin_lock_init(&g_vpss_hdl_ctx.hdl_lock);
 	atomic_set(&g_vpss_hdl_ctx.active_cnt, 0);
@@ -4599,7 +4612,7 @@ void vpss_init(void)
 
 void vpss_deinit(void)
 {
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	int ret;
 
 	if (!g_vpss_hdl_ctx.thread) {
@@ -4617,7 +4630,7 @@ void vpss_deinit(void)
 #endif
 	mutex_destroy(&g_vpss_lock);
 }
-#ifndef CV84X6
+#ifndef MEDIA_V3
 void vpss_release_grp(void)
 {
 	vpss_grp grp;
@@ -4639,7 +4652,7 @@ void vpss_release_grp(void)
 #endif
 signed int vpss_suspend_handler(void)
 {
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	int ret, count;
 	vpss_grp grp_id;
 	struct vpss_ctx *ctx;
@@ -4660,7 +4673,7 @@ signed int vpss_suspend_handler(void)
 	if (atomic_cmpxchg(&g_timer_added,1, 0) == 1)
 		del_timer(&timer_proc);
 	mutex_unlock(&g_vpss_lock);
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	for (grp_id = 0; grp_id < VPSS_MAX_GRP_NUM; ++grp_id) {
 		if (!g_vpss_ctx[grp_id])
 			continue;
@@ -4685,7 +4698,7 @@ signed int vpss_suspend_handler(void)
 
 signed int vpss_resume_handler(void)
 {
-#ifndef CV84X6
+#ifndef MEDIA_V3
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0))
 	int ret;
 	struct sched_param tsk = {

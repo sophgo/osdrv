@@ -204,6 +204,7 @@ static int32_t _base_ion_free(uint64_t addr_p, int32_t *size)
 	struct mem_mapping mem_info;
 	struct ion_buffer *ionbuf;
 	struct dma_buf *dmabuf;
+	struct dma_buf *fd_dmabuf;
 
 	//get from memory manager
 	memset(&mem_info, 0, sizeof(struct mem_mapping));
@@ -223,30 +224,24 @@ static int32_t _base_ion_free(uint64_t addr_p, int32_t *size)
 
 	dma_buf_end_cpu_access(dmabuf, DMA_TO_DEVICE);
 	dma_buf_put(dmabuf);
-	/*
-	 * DMA buffer ownership check and cleanup logic:
-	 *
-	 * When allocating DMA buffer, we store the creator thread's TGID (mem_info.fd_pid)
-	 * and associated file descriptor (mem_info.dmabuf_fd) for later cleanup.
-	 *
-	 * This conditional handles two scenarios:
-	 * 1. Same-process cleanup (owner):
-	 *    - Directly close the fd using ksys_close() when current TGID matches creator TGID
-	 *
-	 * 2. Foreign-process cleanup (non-owner):
-	 *    - Decrement DMA-buf reference count via dma_buf_put()
-	 *    - NOTE: This approach requires special attention:
-	 *      a) dma_buf_put() only decreases refcount but DOES NOT close the fd
-	 *      b) Accessing fd after dma_buf_put() may cause use-after-free errors
-	 *      c) File descriptor slot remains occupied in process table until
-	 *         process termination (automatic cleanup by kernel)
-	 */
-	if (mem_info.fd_pid != current->tgid)
-		/* Non-owner release: Decrement refcount without closing fd */
-		dma_buf_put(dmabuf);
-	else
-		/* Owner release: Properly close associated fd */
-		bm_ion_free(mem_info.dmabuf_fd);
+	/* Owner closes the fd (its ref must be dropped exactly once, and only
+	 * when current->files still exists); non-owner branch must stay empty. */
+	if (mem_info.fd_pid == current->tgid && current->files) {
+		fd_dmabuf = dma_buf_get(mem_info.dmabuf_fd);
+		if (IS_ERR(fd_dmabuf)) {
+			/* fd already closed: nothing left to do */
+			TRACE_BASE(DBG_WARN, "fd=%d already closed, phy_addr=0x%llx\n",
+				mem_info.dmabuf_fd, mem_info.phy_addr);
+		} else if (fd_dmabuf != dmabuf) {
+			/* fd reused for a different file: must not close it */
+			TRACE_BASE(DBG_WARN, "fd=%d reused by another dmabuf, skip close, phy_addr=0x%llx\n",
+				mem_info.dmabuf_fd, mem_info.phy_addr);
+			dma_buf_put(fd_dmabuf);
+		} else {
+			dma_buf_put(fd_dmabuf);
+			bm_ion_free(mem_info.dmabuf_fd);
+		}
+	}
 
 	if (size)
 		*size = mem_info.size;

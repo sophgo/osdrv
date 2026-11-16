@@ -17,7 +17,7 @@
 // for proc info
 static int proc_vpss_mode;
 static const char * const vb_source[] = {"CommonVB", "UserVB", "UserIon"};
-#ifdef CV84X6
+#ifdef MEDIA_V3
 #define VPSS_PROC_NAME          "vpss"
 #define VPP_PROC_NAME          "vppinfo"
 static const char * const vpss_name[] = {"vpss_t0", "vpss_t1", "vpss_t2", "vpss_t3",
@@ -35,7 +35,7 @@ static const char * const vpss_name[] = {"vpss_v0", "vpss_v1", "vpss_v2", "vpss_
 /*************************************************************************
  *	VPSS proc functions
  *************************************************************************/
-#ifndef CV84X6
+#ifndef MEDIA_V3
 static void _pix_fmt_to_string(pixel_format_e pix_fmt, char *str, int len)
 {
 	switch (pix_fmt) {
@@ -183,7 +183,7 @@ static void _pix_fmt_to_string(pixel_format_e pix_fmt, char *str, int len)
 static int vpss_ctx_proc_show(struct seq_file *m, void *v)
 {
 	int i;
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	int j;
 	struct vpss_ctx **vpss_ctx;
 	vpss_mod_param_s mod_param;
@@ -197,7 +197,7 @@ static int vpss_ctx_proc_show(struct seq_file *m, void *v)
 #else
 	seq_printf(m, "\nModule: [VPSS], Build Time[%s]\n", utsname()->version);
 #endif
-#ifndef CV84X6
+#ifndef MEDIA_V3
 	vpss_ctx = vpss_get_ctx();
 	vpss_get_mod_param(&mod_param);
 	seq_puts(m, "\n-------------------------------MODULE PARAM-------------------------------\n");
@@ -478,7 +478,7 @@ static int vpp_ctx_proc_show(struct seq_file *m, void *v)
 	ktime_get_ts64(&ts);
 
 	seq_puts(m, "\n-------------------------------VPSS HW STATUS-----------------------\n");
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	seq_printf(m, "%10s%10s%10s%10s%10s%10s%10s%10s%10s%10s\n",
 		"ID", "Dev", "Status", "StartCnt", "IntCnt", "CostTime", "TimeoutCnt", "fps", "sysc_cap", "sc_avg");
 #else
@@ -487,7 +487,7 @@ static int vpp_ctx_proc_show(struct seq_file *m, void *v)
 #endif
 	for (i = 0; i < VPSS_MAX; ++i) {
 		int state = atomic_read(&dev->vpss_cores[i].state);
-#ifdef CV84X6
+#ifdef MEDIA_V3
 		int j;
 		int sysc_cap_int = dev->vpss_cores[i].int_cnt > 1000 ? 1000 : dev->vpss_cores[i].int_cnt;
 		int sysc_cap_avg_val;
@@ -510,7 +510,7 @@ static int vpp_ctx_proc_show(struct seq_file *m, void *v)
 
 		total_fps += dev->vpss_cores[i].fps;
 
-#ifdef CV84X6
+#ifdef MEDIA_V3
 		seq_printf(m, "%8s%2d%10s%10s%10d%10d%10d%10d%10d%10d%10d\n",
 #else
 		seq_printf(m, "%8s%2d%10s%10s%10d%10d%10d%10d%10d\n",
@@ -523,7 +523,7 @@ static int vpp_ctx_proc_show(struct seq_file *m, void *v)
 			dev->vpss_cores[i].int_cnt,
 			dev->vpss_cores[i].hw_duration,
 			dev->vpss_cores[i].timeout_cnt,
-#ifdef CV84X6
+#ifdef MEDIA_V3
 			dev->vpss_cores[i].fps,
 			dev->vpss_cores[i].sysc_cap_dur_val[(dev->vpss_cores[i].int_cnt-1)%1000],
 			sysc_cap_avg_val);

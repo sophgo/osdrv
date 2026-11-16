@@ -800,7 +800,7 @@ void vdi_write_register(unsigned long core_idx, unsigned int addr, unsigned int 
 
     vdi = s_vdi_info[core_idx];
 
-    if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00)
+    if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00 || vdi->vdb_register.virt_addr == 0)
         return;
 
     platform_write_register(addr + vdi->vdb_register.phys_addr, (unsigned int *)(addr + vdi->vdb_register.virt_addr), data);
@@ -815,7 +815,7 @@ unsigned int vdi_read_register(unsigned long core_idx, unsigned int addr)
 
     vdi = s_vdi_info[core_idx];
 
-    if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00)
+    if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00 || vdi->vdb_register.virt_addr == 0)
         return (unsigned int)-1;
 
     return platform_read_register(addr + vdi->vdb_register.phys_addr, (unsigned int *)(addr + vdi->vdb_register.virt_addr));
@@ -1285,6 +1285,7 @@ int vdi_read_memory(unsigned long core_idx, PhysicalAddress addr, unsigned char 
     }
 
     if (!vdb.size) {
+        VLOG(ERR, "address 0x%08x is not mapped address!!!\n", (int)addr);
         vmem_unlock(core_idx);
         return -1;
     }

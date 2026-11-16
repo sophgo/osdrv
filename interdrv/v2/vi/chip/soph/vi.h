@@ -33,7 +33,8 @@
 
 #define BNR_AI_ISP_BUF_NUM		2
 #define OFFLINE_SPLT_BUF_NUM	4
-#define OFFLINE_RAW_BUF_NUM		2
+// 2 buffers run out at 2M120 and end in pre-fe outbuf empty / dma axi error
+#define OFFLINE_RAW_BUF_NUM		4
 #define OFFLINE_PRE_BE_BUF_NUM	2
 #define OFFLINE_YUV_BUF_NUM		2
 #define MAX_RGBMAP_BUF_NUM		3

@@ -1,7 +1,7 @@
 #ifndef _SCL_REG_H_
 #define _SCL_REG_H_
 
-#ifdef CV84X6
+#ifdef MEDIA_V3
 	// #define REG_VPSS_T1_BASE 0x23020000
 	// #define REG_VPSS_T2_BASE 0x23120000
 	// #define REG_VPSS_T3_BASE 0x23220000

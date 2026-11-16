@@ -2076,6 +2076,7 @@ void cif_set_pd(struct cif_ctx *ctx, short clock_lane)
 void cif_set_clk_dir(struct cif_ctx *ctx, enum cif_clk_dir_e dir)
 {
 	uintptr_t wrap_top = ctx->wrap_phys_regs[CIF_WRAP_BLK_ID_TOP];
+	uint32_t reg = CIF_RD_REG(wrap_top, reg_sensor_phy_top_t, reg_4c);
 
 	switch (dir) {
 	case CIF_CLK_P02P1:
@@ -2169,6 +2170,18 @@ void cif_set_clk_dir(struct cif_ctx *ctx, enum cif_clk_dir_e dir)
 	default:
 		break;
 	}
+
+	ctx->clk_dir_bits |= CIF_RD_REG(wrap_top, reg_sensor_phy_top_t, reg_4c) & ~reg;
+}
+
+/* clock buffer bits are only ever ORed in, drop the ones this link set last time */
+void cif_clr_clk_dir(struct cif_ctx *ctx, uint32_t keep_bits)
+{
+	uintptr_t wrap_top = ctx->wrap_phys_regs[CIF_WRAP_BLK_ID_TOP];
+
+	CIF_WR_REG(wrap_top, reg_sensor_phy_top_t, reg_4c,
+		   CIF_RD_REG(wrap_top, reg_sensor_phy_top_t, reg_4c) & ~(ctx->clk_dir_bits & ~keep_bits));
+	ctx->clk_dir_bits = 0;
 }
 
 void cif_set_hs_settle(struct cif_ctx *ctx, uint8_t hs_settle)

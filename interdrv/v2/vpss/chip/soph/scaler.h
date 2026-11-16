@@ -62,7 +62,7 @@ struct sclr_status {
 	u8 rsv : 2;
 };
 
-#ifdef CV84X6
+#ifdef MEDIA_V3
 enum vpss_dev{
 	VPSS_T0 = 0,
 	VPSS_T1,
@@ -823,6 +823,8 @@ struct sclr_fbd_cfg {
 void sclr_set_base_addr(void **base);
 void sclr_init_sys_top_addr(void);
 void sclr_deinit_sys_top_addr(void);
+int vpss_bw_init(void);
+void vpss_bw_exit(void);
 void sclr_reg_force_up(u8 inst);
 void sclr_top_set_cfg(u8 inst, bool sc_enable, bool fbd_enable);
 void sclr_rt_set_cfg(u8 inst, union sclr_rt_cfg cfg);
@@ -948,7 +950,7 @@ int vpss_stitch_online_single(enum vpss_dev inst, int w, int h, enum sclr_format
 int sclr_img_validate_cb_cfg(struct sclr_img_in_sb_cfg *cfg);
 bool sclr_img_reg_shadow_mask(u8 inst, bool mask);
 
-#ifdef CV84X6
+#ifdef MEDIA_V3
 u32 sclr_get_srsc_cap_value(u8 inst);
 void sclr_sysc_cap_enable(s8 value);
 #endif

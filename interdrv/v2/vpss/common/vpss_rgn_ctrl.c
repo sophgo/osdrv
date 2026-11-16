@@ -12,7 +12,7 @@
 #include "scaler.h"
 #include "vpss_ctx.h"
 
-#ifndef CV84X6
+#ifndef MEDIA_V3
 s32 vpss_get_rgn_hdls(vpss_grp vpss_grp, vpss_chn vpss_chn, u32 layer,
 			rgn_type_e type, rgn_handle hdls[])
 {

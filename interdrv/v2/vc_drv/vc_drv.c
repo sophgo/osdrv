@@ -2154,6 +2154,7 @@ int vc_drv_plat_probe(struct platform_device *pdev)
     rc_proc_init(&pdev->dev);
     vdec_proc_init(&pdev->dev);
     codecinst_proc_init(&pdev->dev);
+    vc_bw_init(&pdev->dev);
 
     pr_info("%s ok\n", __FUNCTION__);
     return ret;
@@ -2173,6 +2174,7 @@ void vc_drv_plat_remove(struct platform_device *pdev)
     rc_proc_deinit();
     vdec_proc_deinit();
     codecinst_proc_deinit();
+    vc_bw_exit();
 
     pr_info("%s ok\n", __FUNCTION__);
 }

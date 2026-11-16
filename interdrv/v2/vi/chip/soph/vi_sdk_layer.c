@@ -1042,6 +1042,10 @@ int vi_disable_chn(int vi_chn)
 			ctx->total_chn_num = 0;
 			g_vi_ctx->total_chn_num = 0;
 			g_vi_ctx->total_dev_num = 0;
+			/* re-derive csi bridge size / crop / dma layout from the next sensor mode */
+			ctx->is_ctrl_inited = false;
+			for (j = 0; j < ISP_PRERAW_MAX; j++)
+				ctx->isp_pipe_cfg[j].is_ctrl_inited = false;
 		}
 	}
 	return rc;

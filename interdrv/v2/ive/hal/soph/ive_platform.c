@@ -13,13 +13,18 @@
 
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/timer.h>
 #include <linux/uaccess.h>
 #include <linux/slab.h>
 
+#include <linux/dma-buf.h>
+#include <linux/dma-mapping.h>
 #include "sys.h"
 #include "ion.h"
+#include "ion/ion.h"
+#include "ion/cvitek/cvitek_ion_alloc.h"
 #include "vi_sys.h"
 #include "ive_platform.h"
 #include "ive_debug.h"
@@ -29,6 +34,9 @@
 #endif
 #define IVE_TOP_16_8_8(val, a, b, c) ((val) | (a << 16) | (b << 8) | (c))
 #define TIMEOUT_MS (1)
+
+/* IVE reset bits are shared by all cores in the chip-wide VI/VO sys block. */
+static DEFINE_SPINLOCK(ive_sysrst_lock);
 
 
 char IMG_FMT[16][32] = {
@@ -93,6 +101,10 @@ s32 d_num = 0;  //only for debug device num
 
 ive_top_c ive_top_c_l = _DEFINE_IVE_TOP_C;
 ive_filterop_c ive_filterop_c_l = _DEFINE_IVE_FILTEROP_C;
+
+#ifdef MEDIA_V3
+void vo_sys_reg_write_mask(uintptr_t addr, u32 mask, u32 data);
+#endif
 
 static ive_top_c *init_ive_top_c(void)
 {
@@ -455,7 +467,7 @@ static void ive_filterop_printk(ive_filterop_c* p) {
 	pr_info("\tREG_crop_odma_e.reg_crop_odma_start_y = 0x%x\n", p->reg_crop_odma_e.reg_crop_odma_start_y);
 	pr_info("\tREG_crop_odma_e.reg_crop_odma_end_y = 0x%x\n", p->reg_crop_odma_e.reg_crop_odma_end_y);
 	pr_info("\tREG_crop_odma_ctl.reg_crop_odma_enable = 0x%x\n", p->reg_crop_odma_ctl.reg_crop_odma_enable);
-    #ifdef MEDIA_V3
+#ifdef MEDIA_V3
     pr_info("reg_window_size_choose_sobel = 0x%x\n", p->reg_crop_odma_ctl.reg_window_size_choose_sobel);
     pr_info("reg_window_size_choose_erodila_op1 = 0x%x\n", p->reg_crop_odma_ctl.reg_window_size_choose_erodila_op1);
     pr_info("reg_window_size_choose_erodila_op2 = 0x%x\n", p->reg_crop_odma_ctl.reg_window_size_choose_erodila_op2);
@@ -475,7 +487,7 @@ static void ive_filterop_printk(ive_filterop_c* p) {
     pr_info("reg_filterop_h_coef01 = 0x%x\n", p->reg_filter_h1.reg_filterop_h_coef01);
     pr_info("reg_filterop_h_coef02 = 0x%x\n", p->reg_filter_h1.reg_filterop_h_coef02);
     pr_info("reg_filterop_h_coef03 = 0x%x\n", p->reg_filter_h1.reg_filterop_h_coef03);
-    #endif
+#endif
 }
 /*
 static void ive_gmm_printk(ive_gmm_c *p)
@@ -2000,23 +2012,27 @@ inline s32 ive_go(struct ive_device *ndev, ive_top_c *ive_top_c,
 			complete(&ndev->core[dev_id].frame_done);
 			if (cnt >= 10000) {
 				TRACE_IVE(IVE_DBG_ERR, "frame done timeout! tile=%d, polls=%d\n", ndev->core[dev_id].tile_num, cnt);
+				_ive_reset(ndev, 0, dev_id);
 				ret = FAILURE;
 			}
 		} else {
 			TRACE_IVE(IVE_DBG_INFO, "async mode: optype=%d, int_mask=0x%08x\n", optype, int_mask);
 			TRACE_IVE(IVE_DBG_INFO, "async mode: waiting for interrupt...\n");
 			leavetime = wait_for_completion_timeout(
-				&ndev->core[dev_id].frame_done, msecs_to_jiffies(5000 * TIMEOUT_MS));
+				&ndev->core[dev_id].frame_done, msecs_to_jiffies(1000 * TIMEOUT_MS));
 
 			reinit_completion(&ndev->core[dev_id].frame_done);
 			if (leavetime <= 0) {
 				TRACE_IVE(IVE_DBG_ERR, "frame done timeout! tile=%d, leavetime=%ld\n", ndev->core[dev_id].tile_num, leavetime);
+				_ive_reset(ndev, 0, dev_id);
 				ret = FAILURE;
 			} else {
 				TRACE_IVE(IVE_DBG_INFO, "async mode: interrupt received, done!\n");
 			}
 		}
-		if (ndev->core[dev_id].tile_num == ndev->core[dev_id].total_tile) {
+		/* Timeout leaves remaining tiles unsubmitted, so wake ive_query() here too. */
+		if (ndev->core[dev_id].tile_num == ndev->core[dev_id].total_tile ||
+		    ret == FAILURE) {
 			complete(&ndev->core[dev_id].op_done);
 		}
 
@@ -2041,6 +2057,7 @@ static s32 emit_bgm_tile(
 {
 	u32 rdma_val = 0x201;
 	s32 done_mask = 0;
+	s32 ret = SUCCESS;
 	s32 tileNum = 1 + (width - 1) / 480;
 	s32 remain_width = width;
 	s32 tileLen[MAX_TILES] = { 0 };
@@ -2323,13 +2340,13 @@ static s32 emit_bgm_tile(
 			wdma_y_ctl_c->sys_control.reg_seglen_sel = 0;
 			wdma_y_ctl_c->dma_seglen.reg_seglen = 0;
 			wdma_y_ctl_c->dma_stride.reg_stride = Dst0Stride;
-            #ifdef MEDIA_V3
+#ifdef MEDIA_V3
             if ((width & 0xF) != 0) {
                 wdma_y_ctl_c->dma_dummy.reg_byte_mode = 1;
                 wdma_y_ctl_c->dma_stride.reg_stride = tileLen[round];
                 writel(wdma_y_ctl_c->dma_dummy.val, (IVE_BLK_BA[dev_id].FILTEROP_WDMA_Y + ISP_DMA_CTL_DMA_DUMMY));
             }
-            #endif
+#endif
 			ive_filterop_c->reg_cropy_s.reg_crop_y_start_x =
 				cropstart[round];
 			ive_filterop_c->reg_cropy_s.reg_crop_y_end_x =
@@ -2449,7 +2466,6 @@ static s32 emit_bgm_tile(
 		}
 
 		if (optype == MOD_GMM || optype == MOD_GMM2) {
-			ndev->cur_optype = optype;
 			for (i = 0; i < 5; i++) {
 				u32 u32ModelSize =
 					(srcEnType == IVE_IMAGE_TYPE_U8C1) ? 8 :
@@ -2588,7 +2604,7 @@ static s32 emit_bgm_tile(
 						(IVE_BLK_BA[dev_id].BG_UPDATE_CHG_WDMA +
 					ISP_DMA_CTL_BASE_ADDR));
 			}
-            #ifdef MEDIA_V3
+#ifdef MEDIA_V3
             if ((width & 0xF) != 0) {
                 bgmodel_0_rdma_ctl_c->dma_dummy.reg_byte_mode = 1;
                 bgmodel_0_rdma_ctl_c->dma_stride.reg_stride = 16 * tileLen[round];
@@ -2647,7 +2663,7 @@ static s32 emit_bgm_tile(
                             IVE_BLK_BA[dev_id].BG_UPDATE_CHG_WDMA + ISP_DMA_CTL_DMA_STRIDE);
                 }
             }
-            #endif
+#endif
 		}
 
 		if (enOdma) {
@@ -2661,11 +2677,13 @@ static s32 emit_bgm_tile(
 			done_mask |= IVE_TOP_REG_FRAME_DONE_GMM_MASK;
 		}
 
-		ive_go(ndev, ive_top_c, instant, done_mask, optype, dev_id);
-		// clear after a tile
+		ret = ive_go(ndev, ive_top_c, instant, done_mask, optype, dev_id);
+		// clear after a tile, also on the failure path
 		clear_framedone(readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_90), 0, dev_id);
 		clear_interrupt_status(readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_98), 0, dev_id);
 
+		if (ret != SUCCESS)
+			break;
 
 		if (optype == MOD_BGM) {
 			stat->pix_num +=
@@ -2683,6 +2701,10 @@ static s32 emit_bgm_tile(
 						IVE_UPDATE_BG_REG_CTRL8); //9c2fe24
 		}
 	}
+
+	/* One tile failed: give up on the rest of the frame. */
+	if (ret != SUCCESS)
+		return ret;
 
 	if (optype == MOD_GMM || optype == MOD_GMM2) {
 		_ive_reset(ndev, 0, dev_id);
@@ -2766,6 +2788,7 @@ static s32 emit_tile(struct ive_device *ndev, ive_top_c *ive_top_c,
     // Tile x9 Width:3632~4064
 	s32 img1_unit;
 	s32 n = 0, round = 0, done_mask = 0;
+	s32 ret = SUCCESS;
 
 	s32 tileNum = (src1->width - 32 + 447) / 448;
 	s32 remain_width = src1->width + 32 * (tileNum - 1);
@@ -2795,6 +2818,16 @@ static s32 emit_tile(struct ive_device *ndev, ive_top_c *ive_top_c,
 
 	ive_map_c_f = &_ive_map_c;
 	rdma_gradfg_ctl_c = &_rdma_gradfg_ctl_c;
+
+	/* BgGrad base must be carried into the per-tile RDMA writes below,
+	 * otherwise base_sel/baseh/basel are rewritten as 0 (hw mode). */
+	 if (optype == MOD_GRADFG && src3) {
+		rdma_gradfg_ctl_c->base_addr.reg_basel =
+			src3->phy_addr[0] & 0xffffffff;
+		rdma_gradfg_ctl_c->sys_control.reg_baseh =
+			(src3->phy_addr[0] >> 32) & 0xffffffff;
+		rdma_gradfg_ctl_c->sys_control.reg_base_sel = 1;
+	}
 
 	if (tileNum > MAX_TILES)
 		return FAILURE;
@@ -3252,22 +3285,18 @@ static s32 emit_tile(struct ive_device *ndev, ive_top_c *ive_top_c,
 		}
 
 		done_mask =
-			(enWdma_y ?
-					IVE_TOP_REG_FRAME_DONE_FILTEROP_WDMA_Y_MASK :
-					0) |
-			(enWdma_c ?
-					IVE_TOP_REG_FRAME_DONE_FILTEROP_WDMA_C_MASK &&
-						!isCanny :
-					0) |
-			(enOdma ? IVE_TOP_REG_FRAME_DONE_FILTEROP_ODMA_MASK :
-					0);
+			(enWdma_y ? IVE_TOP_REG_FRAME_DONE_FILTEROP_WDMA_Y_MASK : 0) |
+			(enWdma_c ? (isCanny ? 0 : IVE_TOP_REG_FRAME_DONE_FILTEROP_WDMA_C_MASK) : 0) |
+			(enOdma ? IVE_TOP_REG_FRAME_DONE_FILTEROP_ODMA_MASK : 0);
 
-		ive_go(ndev, ive_top_c, instant, done_mask, optype, dev_id);
+		ret = ive_go(ndev, ive_top_c, instant, done_mask, optype, dev_id);
 
-		// clear after a tile
+		// clear after a tile, also on the failure path
 		clear_framedone(readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_90), 0, dev_id);
 		clear_interrupt_status(readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_98), 0, dev_id);
 
+		if (ret != SUCCESS)
+			break;
 	}
 
 	img_in_c_f->reg_068.reg_ip_clr_w1t = 1;
@@ -3445,6 +3474,10 @@ static s32 emit_tile(struct ive_device *ndev, ive_top_c *ive_top_c,
 				(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_3));
 	}
 	//}
+	/* One tile failed: give up on the rest of the frame. */
+	if (ret != SUCCESS)
+		return ret;
+
 	return SUCCESS;
 }
 
@@ -3472,73 +3505,69 @@ static void ive_reset(struct ive_device *ndev, ive_top_c *ive_top_c, s32 dev_id)
 #if 0
 	reinit_completion(&ndev->frame_done);
 	reinit_completion(&ndev->op_done);
-	ndev->total_tile = 0;
-	ndev->tile_num = 0;
 #endif
-	//for (dev_id = 0; dev_id < IVE_DEV_MAX; dev_id ++) {
-		reinit_completion(&ndev->core[dev_id].frame_done);
-		reinit_completion(&ndev->core[dev_id].op_done);
-		ndev->core[dev_id].total_tile = 0;
-		ndev->core[dev_id].tile_num = 0;
+	reinit_completion(&ndev->core[dev_id].frame_done);
+	reinit_completion(&ndev->core[dev_id].op_done);
+	ndev->core[dev_id].total_tile = 0;
+	ndev->core[dev_id].tile_num = 0;
 
-		/* Clear W1C status left from the previous frame; ive_reset_reg writes 0, won't clear. */
-		clear_framedone(readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_90), 0, dev_id);
-		clear_interrupt_status(readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_98), 0, dev_id);
+	/* Clear W1C status left from the previous frame; ive_reset_reg writes 0, won't clear. */
+	clear_framedone(readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_90), 0, dev_id);
+	clear_interrupt_status(readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_98), 0, dev_id);
 
-		ive_reset_reg(1, ive_top_c, dev_id);
-		ive_reset_reg(2, ive_top_c, dev_id);
-		ive_reset_reg(3, ive_top_c, dev_id);
-		ive_reset_reg(4, ive_top_c, dev_id);
-		// disable
-		ive_set_int(ive_top_c, 0, dev_id);
-		ive_top_c->reg_3.reg_imgmux_img0_sel = 1;
-		ive_top_c->reg_3.reg_ive_rdma_img1_en = 0;
-		ive_top_c->reg_3.reg_mapmux_rdma_sel = 0;
-		ive_top_c->reg_3.reg_ive_rdma_eigval_en = 0;
-		// default disable it
-		ive_top_c->reg_3.reg_dma_share_mux_selgmm = 0;
-		ive_top_c->reg_h10.reg_img_in_top_enable = 0;
-		ive_top_c->reg_h10.reg_resize_top_enable = 0;
-		ive_top_c->reg_h10.reg_gmm_top_enable = 0;
-		ive_top_c->reg_h10.reg_csc_top_enable = 0;
-		ive_top_c->reg_h10.reg_rdma_img1_top_enable = 0;
-		ive_top_c->reg_h10.reg_bgm_top_enable = 0;
-		ive_top_c->reg_h10.reg_bgu_top_enable = 0;
-		ive_top_c->reg_h10.reg_r2y4_top_enable = 0;
-		ive_top_c->reg_h10.reg_map_top_enable = 0;
-		ive_top_c->reg_h10.reg_rdma_eigval_top_enable = 0;
-		ive_top_c->reg_h10.reg_thresh_top_enable = 0;
-		ive_top_c->reg_h10.reg_hist_top_enable = 0;
-		ive_top_c->reg_h10.reg_intg_top_enable = 0;
-		ive_top_c->reg_h10.reg_ncc_top_enable = 0;
-		ive_top_c->reg_h10.reg_sad_top_enable = 0;
-		ive_top_c->reg_h10.reg_filterop_top_enable = 0;
-		ive_top_c->reg_h10.reg_dmaf_top_enable = 0;
-		ive_top_c->reg_h10.reg_ccl_top_enable = 0;
-		ive_top_c->reg_h10.reg_lk_top_enable = 0;
-		writel(ive_top_c->reg_3.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_3));
-		writel(ive_top_c->reg_h10.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_H10));
+	ive_reset_reg(1, ive_top_c, dev_id);
+	ive_reset_reg(2, ive_top_c, dev_id);
+	ive_reset_reg(3, ive_top_c, dev_id);
+	ive_reset_reg(4, ive_top_c, dev_id);
+	// disable
+	ive_set_int(ive_top_c, 0, dev_id);
+	ive_top_c->reg_3.reg_imgmux_img0_sel = 1;
+	ive_top_c->reg_3.reg_ive_rdma_img1_en = 0;
+	ive_top_c->reg_3.reg_mapmux_rdma_sel = 0;
+	ive_top_c->reg_3.reg_ive_rdma_eigval_en = 0;
+	// default disable it
+	ive_top_c->reg_3.reg_dma_share_mux_selgmm = 0;
+	ive_top_c->reg_h10.reg_img_in_top_enable = 0;
+	ive_top_c->reg_h10.reg_resize_top_enable = 0;
+	ive_top_c->reg_h10.reg_gmm_top_enable = 0;
+	ive_top_c->reg_h10.reg_csc_top_enable = 0;
+	ive_top_c->reg_h10.reg_rdma_img1_top_enable = 0;
+	ive_top_c->reg_h10.reg_bgm_top_enable = 0;
+	ive_top_c->reg_h10.reg_bgu_top_enable = 0;
+	ive_top_c->reg_h10.reg_r2y4_top_enable = 0;
+	ive_top_c->reg_h10.reg_map_top_enable = 0;
+	ive_top_c->reg_h10.reg_rdma_eigval_top_enable = 0;
+	ive_top_c->reg_h10.reg_thresh_top_enable = 0;
+	ive_top_c->reg_h10.reg_hist_top_enable = 0;
+	ive_top_c->reg_h10.reg_intg_top_enable = 0;
+	ive_top_c->reg_h10.reg_ncc_top_enable = 0;
+	ive_top_c->reg_h10.reg_sad_top_enable = 0;
+	ive_top_c->reg_h10.reg_filterop_top_enable = 0;
+	ive_top_c->reg_h10.reg_dmaf_top_enable = 0;
+	ive_top_c->reg_h10.reg_ccl_top_enable = 0;
+	ive_top_c->reg_h10.reg_lk_top_enable = 0;
+	writel(ive_top_c->reg_3.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_3));
+	writel(ive_top_c->reg_h10.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_H10));
 
-		ive_filterop_c.reg_h14.reg_op_y_wdma_en = 0;
-		ive_filterop_c.reg_h14.reg_op_c_wdma_en = 0;
-		ive_filterop_c.odma_reg_00.reg_dma_en = 0;
-		writel(ive_filterop_c.reg_h14.val,
-				(IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_H14));
-		writel(ive_filterop_c.odma_reg_00.val,
-				(IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_ODMA_REG_00));
+	ive_filterop_c.reg_h14.reg_op_y_wdma_en = 0;
+	ive_filterop_c.reg_h14.reg_op_c_wdma_en = 0;
+	ive_filterop_c.odma_reg_00.reg_dma_en = 0;
+	writel(ive_filterop_c.reg_h14.val,
+			(IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_H14));
+	writel(ive_filterop_c.odma_reg_00.val,
+			(IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_ODMA_REG_00));
 
-		g_debug_info.src_w = 0;
-		g_debug_info.src_h = 0;
-		for (i = 0; i < DMA_ALL; i++) {
-			g_debug_info.addr[i].addr_en = 0;
-			g_debug_info.addr[i].addr_l = 0;
-			g_debug_info.addr[i].addr_h = 0;
-		}
-		for (i = 0; i < 2; i++) {
-			g_debug_info.op[i].op_en = 0;
-			g_debug_info.op[i].op_sel = 0;
-		}
-	//}
+	g_debug_info.src_w = 0;
+	g_debug_info.src_h = 0;
+	for (i = 0; i < DMA_ALL; i++) {
+		g_debug_info.addr[i].addr_en = 0;
+		g_debug_info.addr[i].addr_l = 0;
+		g_debug_info.addr[i].addr_h = 0;
+	}
+	for (i = 0; i < 2; i++) {
+		g_debug_info.op[i].op_en = 0;
+		g_debug_info.op[i].op_sel = 0;
+	}
 }
 
 static s32 ive_get_mod_u8(s32 tpye)
@@ -3706,7 +3735,11 @@ static s32 set_img_src1(ive_src_image_s *src_img, img_in_c *img_in_c, ive_top_c 
 
 	// Burst len unit is byte, 8 means 128bit
 	img_in_c->reg_00.reg_burst_ln = 8;
+#ifdef MEDIA_V3
+	img_in_c->reg_00.reg_src_sel = 3;
+#else
 	img_in_c->reg_00.reg_src_sel = 2; // 2 for others: DRMA
+#endif
 	img_in_c->reg_00.reg_fmt_sel = get_img_fmt_sel(src_img->type);
 	writel(img_in_c->reg_00.val, (IVE_BLK_BA[dev_id].IMG_IN + IMG_IN_REG_00));
 
@@ -3858,14 +3891,14 @@ static s32 set_img_src2(ive_src_image_s *src_img, isp_dma_ctl_c *rdma_img1_ctl_c
 
 	rdma_img1_ctl_c->sys_control.reg_base_sel = 1;
 
-	#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 	if ((src_img->width & 0xF) != 0) {
 		rdma_img1_ctl_c->dma_dummy.reg_byte_mode = 1;
 		rdma_img1_ctl_c->sys_control.reg_stride_sel = 1;
 		rdma_img1_ctl_c->dma_stride.reg_stride = src_img->stride[0];
 		writel(rdma_img1_ctl_c->dma_dummy.val, (IVE_BLK_BA[dev_id].RDMA_IMG1 + ISP_DMA_CTL_DMA_DUMMY));
 	}
-	#endif
+#endif
 
 	writel(rdma_img1_ctl_c->dma_stride.val,
 		   (IVE_BLK_BA[dev_id].RDMA_IMG1 + ISP_DMA_CTL_DMA_STRIDE));
@@ -3968,7 +4001,6 @@ static s32 ive_sad_emit_tile(struct ive_device *ndev, ive_top_c *ive_top_c,
 	ret = SUCCESS;
 
 	ndev->core[dev_id].total_tile = tileNum - 1;
-	ndev->cur_optype = MOD_SAD;
 
 	for (n = 0; n < tileNum; n++) {
 		s32 w = (remain > max_in_tile_w) ? max_in_tile_w : remain;
@@ -4121,15 +4153,15 @@ static s32 ive_sad_emit_tile(struct ive_device *ndev, ive_top_c *ive_top_c,
 
 		ret = ive_go(ndev, ive_top_c, instant, IVE_TOP_REG_FRAME_DONE_SAD_MASK,
 			     MOD_SAD, dev_id);
-		if (ret != SUCCESS)
-			break;
-
-		/* Clear after a tile. */
+		/* Clear after a tile, also on the failure path. */
 		clear_framedone(readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_90),
 				0, dev_id);
 		clear_interrupt_status(
 			readl(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_98), 0,
 			dev_id);
+
+		if (ret != SUCCESS)
+			break;
 	}
 
 	/* Restore width/base. */
@@ -4193,6 +4225,10 @@ static s32 set_isp_rdma(s32 optype, isp_rdma_c *rdma_c, s32 dev_id)
 	}
 	writel(rdma_c->shadow_rd_sel.val,
 		   (IVE_BLK_BA[dev_id].RDMA + ISP_RDMA_SHADOW_RD_SEL));
+#ifdef MEDIA_V3
+	writel(rdma_c->ar_priority_sel.val,
+		   (IVE_BLK_BA[dev_id].RDMA + ISP_RDMA_AR_PRIORITY_SEL));
+#endif
 
 	return SUCCESS;
 }
@@ -4220,9 +4256,9 @@ static s32 set_rdma_eigval(ive_src_image_s *pstSrc, isp_dma_ctl_c *rdma_eigval_c
 	rdma_eigval_ctl_c->sys_control.reg_seglen_sel = 0;
 	rdma_eigval_ctl_c->sys_control.reg_segnum_sel = 0;
 
-    #ifdef MEDIA_V3
+#ifdef MEDIA_V3
     rdma_eigval_ctl_c->dma_dummy.reg_byte_mode = 1;//need validation
-    #endif
+#endif
     // if(CURRENT_TEST_TYPE == TEST_TYPE_BYTE_ALIGN) {
     //     rdma_eigval_ctl_c->sys_control.reg_stride_sel = 1;
     //     rdma_eigval_ctl_c->dma_stride.reg_stride = pstSrc->stride[0];
@@ -4231,8 +4267,10 @@ static s32 set_rdma_eigval(ive_src_image_s *pstSrc, isp_dma_ctl_c *rdma_eigval_c
 		   (IVE_BLK_BA[dev_id].RDMA_EIGVAL + ISP_DMA_CTL_BASE_ADDR));
 	writel(rdma_eigval_ctl_c->sys_control.val,
 		   (IVE_BLK_BA[dev_id].RDMA_EIGVAL + ISP_DMA_CTL_SYS_CONTROL));
-    writel(rdma_eigval_ctl_c->dma_dummy.val,
-        (IVE_BLK_BA[dev_id].RDMA_EIGVAL + ISP_DMA_CTL_DMA_DUMMY));
+#ifdef MEDIA_V3
+	writel(rdma_eigval_ctl_c->dma_dummy.val,
+	       (IVE_BLK_BA[dev_id].RDMA_EIGVAL + ISP_DMA_CTL_DMA_DUMMY));
+#endif
 	if (g_dump_dma_info == TRUE) {
 		pr_info("RdmaEigval address: 0x%08x %08x\n",
 			rdma_eigval_ctl_c->sys_control.reg_baseh,
@@ -4390,108 +4428,108 @@ static s32 ive_base_op(struct ive_device *ndev, ive_src_image_s *pstSrc1,
 		dump_ive_image("pstDst", pstDst);
 	}
 
-		if (op == MOD_AND) {
-			ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "And", dev_id);
-		} else if (op == MOD_OR) {
-			ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "Or", dev_id);
-		} else if (op == MOD_XOR) {
-			ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "Xor", dev_id);
-		} else if (op == MOD_ADD) {
-			ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "Add", dev_id);
-		} else if (op == MOD_SUB) {
-			ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "Sub", dev_id);
-		} else {
-			ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "BaseError", dev_id);
-		}
+	if (op == MOD_AND) {
+		ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "And", dev_id);
+	} else if (op == MOD_OR) {
+		ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "Or", dev_id);
+	} else if (op == MOD_XOR) {
+		ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "Xor", dev_id);
+	} else if (op == MOD_ADD) {
+		ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "Add", dev_id);
+	} else if (op == MOD_SUB) {
+		ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "Sub", dev_id);
+	} else {
+		ive_set_wh(ive_top_c, pstSrc1->width, pstSrc1->height, "BaseError", dev_id);
+	}
 
-		// setting
-		ive_top_c->reg_h80.reg_frame2op_fg_op_mode = 6;
-		writel(ive_top_c->reg_h80.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_H80));
-		ive_top_c->reg_r2y4_14.reg_csc_r2y4_enable = 0;
-		writel(ive_top_c->reg_r2y4_14.val,
-			   (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_R2Y4_14));
+	// setting
+	ive_top_c->reg_h80.reg_frame2op_fg_op_mode = 6;
+	writel(ive_top_c->reg_h80.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_H80));
+	ive_top_c->reg_r2y4_14.reg_csc_r2y4_enable = 0;
+	writel(ive_top_c->reg_r2y4_14.val,
+			(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_R2Y4_14));
 
-		if (op == MOD_ADD && ctrl != NULL) { //0:and, 1:or, 2:xor, 3:add, 4:sub
-			ive_top_c->reg_20.reg_frame2op_add_mode_rounding = 1;
-			ive_top_c->reg_20.reg_frame2op_add_mode_clipping = 1;
-			//convirt float to unsigned short
-			ive_top_c->reg_21.reg_fram2op_x_u0q16 =
-				((ive_add_ctrl_s *)ctrl)->x; // 0xffff
-			ive_top_c->reg_21.reg_fram2op_y_u0q16 =
-				((ive_add_ctrl_s *)ctrl)->y; // 0xffff
-			writel(ive_top_c->reg_21.val,
-				   (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_21));
-		} else if (op == MOD_SUB && ctrl != NULL) {
-			ive_top_c->reg_20.reg_frame2op_sub_change_order = 0;
-			ive_top_c->reg_20.reg_frame2op_sub_switch_src = 0;
-			ive_top_c->reg_20.reg_frame2op_sub_mode =
-				((ive_sub_ctrl_s *)ctrl)->mode;
-		}
-		if (op == MOD_ADD) {
-			ive_top_c->reg_20.reg_frame2op_op_mode = 3;
-		} else if (op == MOD_AND) {
-			ive_top_c->reg_20.reg_frame2op_op_mode = 0;
-		} else if (op == MOD_OR) {
-			ive_top_c->reg_20.reg_frame2op_op_mode = 1;
-		} else if (op == MOD_SUB) {
-			ive_top_c->reg_20.reg_frame2op_op_mode = 4;
-		} else if (op == MOD_XOR) {
-			ive_top_c->reg_20.reg_frame2op_op_mode = 2;
-		}
-		writel(ive_top_c->reg_20.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_20));
+	if (op == MOD_ADD && ctrl != NULL) { //0:and, 1:or, 2:xor, 3:add, 4:sub
+		ive_top_c->reg_20.reg_frame2op_add_mode_rounding = 1;
+		ive_top_c->reg_20.reg_frame2op_add_mode_clipping = 1;
+		//convirt float to unsigned short
+		ive_top_c->reg_21.reg_fram2op_x_u0q16 =
+			((ive_add_ctrl_s *)ctrl)->x; // 0xffff
+		ive_top_c->reg_21.reg_fram2op_y_u0q16 =
+			((ive_add_ctrl_s *)ctrl)->y; // 0xffff
+		writel(ive_top_c->reg_21.val,
+				(IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_21));
+	} else if (op == MOD_SUB && ctrl != NULL) {
+		ive_top_c->reg_20.reg_frame2op_sub_change_order = 0;
+		ive_top_c->reg_20.reg_frame2op_sub_switch_src = 0;
+		ive_top_c->reg_20.reg_frame2op_sub_mode =
+			((ive_sub_ctrl_s *)ctrl)->mode;
+	}
+	if (op == MOD_ADD) {
+		ive_top_c->reg_20.reg_frame2op_op_mode = 3;
+	} else if (op == MOD_AND) {
+		ive_top_c->reg_20.reg_frame2op_op_mode = 0;
+	} else if (op == MOD_OR) {
+		ive_top_c->reg_20.reg_frame2op_op_mode = 1;
+	} else if (op == MOD_SUB) {
+		ive_top_c->reg_20.reg_frame2op_op_mode = 4;
+	} else if (op == MOD_XOR) {
+		ive_top_c->reg_20.reg_frame2op_op_mode = 2;
+	}
+	writel(ive_top_c->reg_20.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_20));
 
-		set_isp_rdma(op, NULL, dev_id);
-		if (set_img_src1(pstSrc1, &img_in_c, ive_top_c, dev_id) != SUCCESS) {
-			kfree(ive_top_c);
-			return FAILURE;
-		}
+	set_isp_rdma(op, NULL, dev_id);
+	if (set_img_src1(pstSrc1, &img_in_c, ive_top_c, dev_id) != SUCCESS) {
+		kfree(ive_top_c);
+		return FAILURE;
+	}
 
-		set_img_src2(pstSrc2, &rdma_img1_ctl_c, dev_id);
+	set_img_src2(pstSrc2, &rdma_img1_ctl_c, dev_id);
 
-		set_img_dst1(pstDst, &wdma_y_ctl_c, dev_id);
+	set_img_dst1(pstDst, &wdma_y_ctl_c, dev_id);
 
-		mode = ive_get_mod_u8(pstSrc1->type);
-		if (mode == -1) {
-			pr_err("[IVE] not support src type");
-			kfree(ive_top_c);
-			return FAILURE;
-		}
-		ive_top_c->reg_3.reg_ive_rdma_img1_mod_u8 = mode;
-		// TODO: need to set vld?
-		ive_top_c->reg_3.reg_imgmux_img0_sel = 0;
-		ive_top_c->reg_3.reg_ive_rdma_img1_en = 1;
-		writel(ive_top_c->reg_3.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_3));
+	mode = ive_get_mod_u8(pstSrc1->type);
+	if (mode == -1) {
+		pr_err("[IVE] not support src type");
+		kfree(ive_top_c);
+		return FAILURE;
+	}
+	ive_top_c->reg_3.reg_ive_rdma_img1_mod_u8 = mode;
+	// TODO: need to set vld?
+	ive_top_c->reg_3.reg_imgmux_img0_sel = 0;
+	ive_top_c->reg_3.reg_ive_rdma_img1_en = 1;
+	writel(ive_top_c->reg_3.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_3));
 
-		ive_filterop_c.reg_h14.reg_op_y_wdma_en = 1;
-		ive_filterop_c.reg_h14.reg_op_c_wdma_en = 0;
-		writel(ive_filterop_c.reg_h14.val,
-			   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_H14));
+	ive_filterop_c.reg_h14.reg_op_y_wdma_en = 1;
+	ive_filterop_c.reg_h14.reg_op_c_wdma_en = 0;
+	writel(ive_filterop_c.reg_h14.val,
+			(IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_H14));
 
-		ive_filterop_c.reg_h10.reg_filterop_mode = 2;
-		writel(ive_filterop_c.reg_h10.val,
-			   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_H10));
+	ive_filterop_c.reg_h10.reg_filterop_mode = 2;
+	writel(ive_filterop_c.reg_h10.val,
+			(IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_H10));
 
-		ive_filterop_c.reg_h14.reg_filterop_op1_cmd = 0; // sw_ovw; bypass op1
-		ive_filterop_c.reg_h14.reg_filterop_sw_ovw_op = 1;
-		writel(ive_filterop_c.reg_h14.val,
-			   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_H14));
+	ive_filterop_c.reg_h14.reg_filterop_op1_cmd = 0; // sw_ovw; bypass op1
+	ive_filterop_c.reg_h14.reg_filterop_sw_ovw_op = 1;
+	writel(ive_filterop_c.reg_h14.val,
+			(IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_H14));
 
-		ive_filterop_c.reg_28.reg_filterop_op2_erodila_en = 0; // bypass op2
-		writel(ive_filterop_c.reg_28.val,
-			   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_28));
+	ive_filterop_c.reg_28.reg_filterop_op2_erodila_en = 0; // bypass op2
+	writel(ive_filterop_c.reg_28.val,
+			(IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_28));
 
-		ive_top_c->reg_h10.reg_filterop_top_enable = 1;
-		ive_top_c->reg_h10.reg_rdma_img1_top_enable = 1;
-		writel(ive_top_c->reg_h10.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_H10));
+	ive_top_c->reg_h10.reg_filterop_top_enable = 1;
+	ive_top_c->reg_h10.reg_rdma_img1_top_enable = 1;
+	writel(ive_top_c->reg_h10.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_H10));
 
-		if (pstSrc1->width > 480) {
-			ret = emit_tile(ndev, ive_top_c, &ive_filterop_c, &img_in_c,
-					&wdma_y_ctl_c, &rdma_img1_ctl_c, NULL, NULL,
-					pstSrc1, pstSrc2, NULL, pstDst, NULL, true, 1,
-					false, 1, false, op, instant, dev_id);
-			kfree(ive_top_c);
-			return ret;
-		}
+	if (pstSrc1->width > 480) {
+		ret = emit_tile(ndev, ive_top_c, &ive_filterop_c, &img_in_c,
+				&wdma_y_ctl_c, &rdma_img1_ctl_c, NULL, NULL,
+				pstSrc1, pstSrc2, NULL, pstDst, NULL, true, 1,
+				false, 1, false, op, instant, dev_id);
+		kfree(ive_top_c);
+		return ret;
+	}
 
 	ive_go(ndev, ive_top_c, instant, IVE_TOP_REG_FRAME_DONE_FILTEROP_WDMA_Y_MASK, op, dev_id);
 
@@ -4503,16 +4541,49 @@ s32 _ive_reset(struct ive_device *ndev, s32 select, s32 dev_id)
 {
 	//DEFINE_IVE_TOP_C(ive_top_c);
 	ive_top_c ive_top_c = _DEFINE_IVE_TOP_C;
+	unsigned long flags = 0;
+#ifdef MEDIA_V3
+	uint32_t mask = 0;
 
-	//udelay(3);
-	vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP0,
-				VI_SYS_REG_RST_IVE_TOP0_MASK,
-				0x1 << VI_SYS_REG_RST_IVE_TOP0_OFFSET);
-	//udelay(3);
-	vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP0,
-				VI_SYS_REG_RST_IVE_TOP0_MASK,
-				0x0 << VI_SYS_REG_RST_IVE_TOP0_OFFSET);
+	spin_lock_irqsave(&ive_sysrst_lock, flags);
+	mask = 1 << (dev_id + 4);
+	vo_sys_reg_write_mask(0x0, mask, mask);
+	vo_sys_reg_write_mask(0x4, mask, mask);
+	vo_sys_reg_write_mask(0x0, mask, 0x0);
+	vo_sys_reg_write_mask(0x4, mask, 0x0);
+#else
+	spin_lock_irqsave(&ive_sysrst_lock, flags);
+	if (!dev_id) {
+		vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP0,
+					VI_SYS_REG_RST_IVE_TOP0_MASK,
+					0x1 << VI_SYS_REG_RST_IVE_TOP0_OFFSET);
+		vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP0_APB,
+				VI_SYS_REG_RST_IVE_TOP0_APB_MASK,
+				0x1 << VI_SYS_REG_RST_IVE_TOP0_APB_OFFSET);
 
+		vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP0,
+					VI_SYS_REG_RST_IVE_TOP0_MASK,
+					0x0 << VI_SYS_REG_RST_IVE_TOP0_OFFSET);
+		vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP0_APB,
+				VI_SYS_REG_RST_IVE_TOP0_APB_MASK,
+				0x0 << VI_SYS_REG_RST_IVE_TOP0_APB_OFFSET);
+	} else {
+		vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP1,
+					VI_SYS_REG_RST_IVE_TOP1_MASK,
+					0x1 << VI_SYS_REG_RST_IVE_TOP1_OFFSET);
+		vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP1_APB,
+				VI_SYS_REG_RST_IVE_TOP1_APB_MASK,
+				0x1 << VI_SYS_REG_RST_IVE_TOP1_APB_OFFSET);
+
+		vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP1,
+					VI_SYS_REG_RST_IVE_TOP1_MASK,
+					0x0 << VI_SYS_REG_RST_IVE_TOP1_OFFSET);
+		vi_sys_reg_write_mask(VI_SYS_REG_RST_IVE_TOP1_APB,
+				VI_SYS_REG_RST_IVE_TOP1_APB_MASK,
+				0x0 << VI_SYS_REG_RST_IVE_TOP1_APB_OFFSET);
+	}
+#endif
+	spin_unlock_irqrestore(&ive_sysrst_lock, flags);
 	ive_set_int(&ive_top_c, 0, dev_id);
 
 	return SUCCESS;
@@ -5189,7 +5260,7 @@ s32 ive_dma(struct ive_device *ndev, ive_data_s *pstSrc,
 	writel(rdma_dma_ctl_c.sys_control.val,
 		   (IVE_BLK_BA[dev_id].DMAF_RDMA + ISP_DMA_CTL_SYS_CONTROL));
 
-	#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 	if ((pstSrc->width & 0xF) != 0) {
 		wdma_dma_ctl_c.dma_dummy.reg_byte_mode = 1;
 		wdma_dma_ctl_c.sys_control.reg_stride_sel = 1;
@@ -5208,7 +5279,7 @@ s32 ive_dma(struct ive_device *ndev, ive_data_s *pstSrc,
 		writel(wdma_dma_ctl_c.dma_dummy.val,
 				(IVE_BLK_BA[dev_id].DMAF_WDMA + ISP_DMA_CTL_DMA_DUMMY));
 	}
-	#endif
+#endif
 
 	writel(wdma_dma_ctl_c.base_addr.val,
 		   (IVE_BLK_BA[dev_id].DMAF_WDMA + ISP_DMA_CTL_BASE_ADDR));
@@ -6252,6 +6323,16 @@ ive_frame_diff_motion(struct ive_device *ndev, ive_src_image_s *pstSrc1,
 		ctrl->dilate_mask[24];
 	writel(ive_filterop_c.reg_27.val,
 		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_27));
+
+	/*
+	 * CV84X6 (MEDIA_V3) uses a 9x9 kernel bank but only a 5x5 mask is
+	 * filled into the center sub-block. Force op1/op2 window to 5x5
+	 * so the 56 zeroed outer taps don't suppress dilated edges.
+	 */
+	ive_filterop_c.reg_crop_odma_ctl.reg_window_size_choose_erodila_op1 = 1; /* 5x5 */
+	ive_filterop_c.reg_crop_odma_ctl.reg_window_size_choose_erodila_op2 = 1; /* 5x5 */
+	writel(ive_filterop_c.reg_crop_odma_ctl.val,
+		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_CROP_ODMA_CTL));
 #else
 	ive_filterop_c.reg_4.reg_filterop_h_coef00 = ctrl->erode_mask[0];
 	ive_filterop_c.reg_4.reg_filterop_h_coef01 = ctrl->erode_mask[1];
@@ -7671,7 +7752,7 @@ static s32 _ive_filter_ext(struct ive_device *ndev, ive_src_image_s *pstSrc,
 		ive_reset(ndev, ive_top_c, dev_id);
     ive_set_wh(ive_top_c, pstDst->width, pstDst->height, "Filter", dev_id);
 	// ive_set_wh(ive_top_c, pstSrc->width, pstSrc->height, "Filter", dev_id); //need verify-success
-    #ifdef MEDIA_V3
+#ifdef MEDIA_V3
 	// Set filter kernel size
 	if (pstFltCtrl->ksize == 3) {
 		ive_filterop_c->reg_crop_odma_ctl.reg_window_size_choose_erodila_op1 = 0; //3*3
@@ -7692,7 +7773,7 @@ static s32 _ive_filter_ext(struct ive_device *ndev, ive_src_image_s *pstSrc,
     ive_filterop_c->reg_crop_odma_ctl.reg_window_size_choose_erodila_op1 = 3;
     ive_filterop_c->reg_crop_odma_ctl.reg_window_size_choose_erodila_op2 = 3;
     ive_filterop_c->reg_crop_odma_ctl.reg_window_size_choose_canny = 3;
-    #endif
+#endif
 
 	writel(ive_filterop_c->reg_crop_odma_ctl.val,
 			(IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_CROP_ODMA_CTL));
@@ -8205,8 +8286,13 @@ static s32 _ive_csc(struct ive_device *ndev, ive_src_image_s *pstSrc,
 	//	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	//};
 
-	if (isEmit)
+	if (isEmit){
+#ifdef MEDIA_V3
+		/* CV84X6: soft register rewrite cannot clear a stuck IMG_IN pipeline. */
+		_ive_reset(ndev, 0, dev_id);
+#endif
 		ive_reset(ndev, ive_top_c, dev_id);
+	}
 	ive_set_wh(ive_top_c, pstDst->width, pstDst->height, "CSC", dev_id);
 
 	ive_filterop_c->reg_h10.reg_filterop_mode = 1;
@@ -8417,9 +8503,9 @@ s32 ive_filter_and_csc_ext(struct ive_device *ndev,
 		return FAILURE;
 	}
 
-
-
 	TRACE_IVE(IVE_DBG_INFO, "MPI_IVE_FilterAndCSC\n");
+	/* CV84X6: soft register rewrite cannot clear filterop state left by a previous op. */
+	_ive_reset(ndev, 0, dev_id);
 	ive_reset(ndev, ive_top_c, dev_id);
 	if (g_dump_image_info == TRUE) {
 		dump_ive_image("pstSrc", pstSrc);
@@ -8626,7 +8712,7 @@ s32 ive_hist(struct ive_device *ndev, ive_src_image_s *pstSrc,
 		((u64)pstDst->phy_addr >> 32) & 0xffffffff;
 	wdma_hist_ctl_c.sys_control.reg_base_sel = 1;
 
-	#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 	if ((pstSrc->width & 0xF) != 0) {
 		wdma_hist_ctl_c.dma_dummy.reg_byte_mode = 1;
 		wdma_hist_ctl_c.sys_control.reg_stride_sel = 1;
@@ -8639,7 +8725,7 @@ s32 ive_hist(struct ive_device *ndev, ive_src_image_s *pstSrc,
 		// writel(wdma_hist_ctl_c.dma_seglen.val,
 		//        (IVE_BLK_BA[dev_id].HIST_WDMA + ISP_DMA_CTL_DMA_SEGLEN));
     }
-	#endif
+#endif
 
 	if (g_dump_dma_info == TRUE) {
 		pr_info("Hist wdma_hist_ctl_c address: 0x%08x %08x\n",
@@ -8939,7 +9025,7 @@ s32 ive_sobel_ext(struct ive_device *ndev, ive_src_image_s *pstSrc,
 					&img_in_c, &wdma_y_ctl_c, NULL,
 					&wdma_c_ctl_c, NULL, pstSrc, NULL, NULL,
 					firstOut, secondOut, true, yunit, true, 2,
-					false, 0, instant, dev_id);
+					false, MOD_SOBEL, instant, dev_id);
 			kfree(ive_top_c);
 			return ret;
 		}
@@ -8962,7 +9048,7 @@ s32 ive_sobel_ext(struct ive_device *ndev, ive_src_image_s *pstSrc,
 			ret = emit_tile(ndev, ive_top_c, &ive_filterop_c,
 					&img_in_c, NULL, NULL, &wdma_c_ctl_c,
 					NULL, pstSrc, NULL, NULL, firstOut,
-					secondOut, false, yunit, true, 2, false, 0,
+					secondOut, false, yunit, true, 2, false, MOD_SOBEL,
 					instant, dev_id);
 			kfree(ive_top_c);
 			return ret;
@@ -9144,7 +9230,7 @@ s32 ive_sobel(struct ive_device *ndev, ive_src_image_s *pstSrc,
 					&img_in_c, &wdma_y_ctl_c, NULL,
 					&wdma_c_ctl_c, NULL, pstSrc, NULL, NULL,
 					firstOut, secondOut, true, yunit, true, 2,
-					false, 0, instant, dev_id);
+					false, MOD_SOBEL, instant, dev_id);
 			kfree(ive_top_c);
 			return ret;
 		}
@@ -9161,7 +9247,7 @@ s32 ive_sobel(struct ive_device *ndev, ive_src_image_s *pstSrc,
 			ret = emit_tile(ndev, ive_top_c, &ive_filterop_c,
 					&img_in_c, NULL, NULL, &wdma_c_ctl_c,
 					NULL, pstSrc, NULL, NULL, firstOut,
-					secondOut, false, yunit, true, 2, false, 0,
+					secondOut, false, yunit, true, 2, false, MOD_SOBEL,
 					instant, dev_id);
 			kfree(ive_top_c);
 			return ret;
@@ -9482,6 +9568,14 @@ s32 ive_mag_and_ang(struct ive_device *ndev, ive_src_image_s *pstSrc,
 	writel(ive_filterop_c.reg_18.val,
 		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_18));
 
+#ifdef MEDIA_V3
+	/* Reset leaves the window at 3x3. Legacy mask is 5x5 (3x3 is zero-padded
+	 * into that 5x5). Select 5x5 so the result matches BM1688. */
+	ive_filterop_c.reg_crop_odma_ctl.reg_window_size_choose_sobel = 1;
+	writel(ive_filterop_c.reg_crop_odma_ctl.val,
+		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_CROP_ODMA_CTL));
+#endif
+
 	set_isp_rdma(MOD_MAG, NULL, dev_id);
 	if (set_img_src1(pstSrc, &img_in_c, ive_top_c, dev_id) != SUCCESS) {
 		kfree(ive_top_c);
@@ -9768,7 +9862,6 @@ s32 ive_ncc(struct ive_device *ndev, ive_src_image_s *pstSrc1,
 	writel(ive_filterop_c.odma_reg_00.val,
 		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_ODMA_REG_00));
 
-	ndev->cur_optype = MOD_NCC;
 	// g_pDst = pstDst;
 
 	ret = ive_go(ndev, ive_top_c, instant,
@@ -9854,7 +9947,7 @@ s32 ive_integ(struct ive_device *ndev, ive_src_image_s *pstSrc,
 		(_pstDst.phy_addr[0] >> 32) & 0xffffffff;
 	wdma_integ_ctl_c.sys_control.reg_base_sel = 1;
 
-	#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 	if((pstSrc->width & 0xF) != 0) {
 		wdma_integ_ctl_c.dma_dummy.reg_byte_mode = 1;
 		wdma_integ_ctl_c.sys_control.reg_stride_sel = 1;
@@ -9866,7 +9959,7 @@ s32 ive_integ(struct ive_device *ndev, ive_src_image_s *pstSrc,
 		writel(wdma_integ_ctl_c.dma_dummy.val, (IVE_BLK_BA[dev_id].INTG_WDMA + ISP_DMA_CTL_DMA_DUMMY));
 		writel(wdma_integ_ctl_c.dma_stride.val, (IVE_BLK_BA[dev_id].INTG_WDMA + ISP_DMA_CTL_DMA_STRIDE));
 	}
-	#endif
+#endif
 
 	if (g_dump_dma_info == TRUE) {
 		pr_info("Integ wdma_integ_ctl_c address: 0x%08x %08x\n",
@@ -9994,12 +10087,12 @@ static s32 _ive_16bit_to_8bit(ive_src_image_s *pstSrc, ive_dst_image_s *pstDst,
 
 	set_isp_rdma(MOD_16To8, NULL, dev_id);
 	set_rdma_eigval(pstSrc, rdma_eigval_ctl_c, dev_id);
-	#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 	if ((pstSrc->width & 0xF) != 0) {
 		rdma_eigval_ctl_c->dma_stride.reg_stride = pstSrc->stride[0] * 2;
 		writel(rdma_eigval_ctl_c->dma_stride.val, (IVE_BLK_BA[dev_id].RDMA_EIGVAL + ISP_DMA_CTL_DMA_STRIDE));
 	}
-	#endif
+#endif
 	ive_top_c->reg_3.reg_mapmux_rdma_sel = 1;
 	ive_top_c->reg_3.reg_ive_rdma_eigval_en = 1; //Here?
 	writel(ive_top_c->reg_3.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_3));
@@ -10468,6 +10561,14 @@ s32 ive_canny_hys_edge(struct ive_device *ndev,
 	writel(ive_filterop_c.reg_10.val,
 		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_10));
 
+#ifdef MEDIA_V3
+	/* Reset leaves the window at 3x3. Legacy mask is 5x5 (3x3 is zero-padded
+	 * into that 5x5). Select 5x5 so the result matches BM1688. */
+	ive_filterop_c.reg_crop_odma_ctl.reg_window_size_choose_sobel = 1;
+	writel(ive_filterop_c.reg_crop_odma_ctl.val,
+		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_CROP_ODMA_CTL));
+#endif
+
 	_pstStack.phy_addr[0] = pstStack->phy_addr;
 	// NOTICE: we leverage stride as size
 	_pstStack.stride[0] = pstStack->size;
@@ -10675,6 +10776,14 @@ s32 ive_norm_grad(struct ive_device *ndev, ive_src_image_s *pstSrc,
 	writel(ive_filterop_c.reg_10.val,
 		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_10));
 
+#ifdef MEDIA_V3
+	/* Reset leaves the window at 3x3. Legacy mask is 5x5 (3x3 is zero-padded
+	 * into that 5x5). Select 5x5 so the result matches BM1688. */
+	ive_filterop_c.reg_crop_odma_ctl.reg_window_size_choose_sobel = 1;
+	writel(ive_filterop_c.reg_crop_odma_ctl.val,
+		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_CROP_ODMA_CTL));
+#endif
+
 	set_isp_rdma(MOD_NORMG, NULL, dev_id);
 	if (pstNormGradCtrl->out_ctrl == IVE_NORM_GRAD_OUT_CTRL_HOR_AND_VER) {
 		set_img_dst1(pstDstH, &wdma_y_ctl_c, dev_id);
@@ -10872,14 +10981,14 @@ s32 ive_grad_fg(struct ive_device *ndev,
 	rdma_gradfg_ctl_c.sys_control.reg_stride_sel = 1;
 	rdma_gradfg_ctl_c.sys_control.reg_base_sel = 1;
 
-	#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 	if ((pstBgDiffFg->width & 0xF) != 0) {
 		rdma_gradfg_ctl_c.dma_dummy.reg_byte_mode = 1;
 		rdma_gradfg_ctl_c.sys_control.reg_stride_sel = 1;
 		rdma_gradfg_ctl_c.dma_stride.reg_stride = pstBgDiffFg->stride[0] * 2;  // stride * 2 for u16
 		writel(rdma_gradfg_ctl_c.dma_dummy.val, (IVE_BLK_BA[dev_id].FILTEROP_RDMA + ISP_DMA_CTL_DMA_DUMMY));
 	}
-	#endif
+#endif
 
 	writel(rdma_gradfg_ctl_c.base_addr.val,
 		   (IVE_BLK_BA[dev_id].FILTEROP_RDMA + ISP_DMA_CTL_BASE_ADDR));
@@ -11160,7 +11269,7 @@ s32 ive_sad(struct ive_device *ndev, ive_src_image_s *pstSrc1,
 		// set stride
 		wdma_sad_ctl_c.dma_stride.reg_stride = pstSadOut->stride[0];
 
-		#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 		if ((pstSrc1->width & 0xF) != 0) {
 			wdma_sad_ctl_c.dma_dummy.reg_byte_mode = 1;
 			wdma_sad_ctl_c.sys_control.reg_stride_sel = 1;
@@ -11174,7 +11283,7 @@ s32 ive_sad(struct ive_device *ndev, ive_src_image_s *pstSrc1,
 			writel(wdma_sad_ctl_c.dma_seglen.val, (IVE_BLK_BA[dev_id].SAD_WDMA + ISP_DMA_CTL_DMA_SEGLEN));
 			writel(wdma_sad_ctl_c.dma_segnum.val, (IVE_BLK_BA[dev_id].SAD_WDMA + ISP_DMA_CTL_DMA_SEGNUM));
 		}
-		#endif
+#endif
 	} else {
 		wdma_sad_ctl_c.sys_control.reg_base_sel = 0;
 		wdma_sad_ctl_c.base_addr.reg_basel = 0;
@@ -11198,7 +11307,7 @@ s32 ive_sad(struct ive_device *ndev, ive_src_image_s *pstSrc1,
 		wdma_sad_thr_ctl_c.dma_seglen.reg_seglen = 0;
 		// set stride
 		wdma_sad_thr_ctl_c.dma_stride.reg_stride = pstThrOut->stride[0];
-		#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 		if ((pstSrc1->width & 0xF) != 0) {
 			wdma_sad_thr_ctl_c.dma_dummy.reg_byte_mode = 1;
 			wdma_sad_thr_ctl_c.sys_control.reg_stride_sel = 1;
@@ -11219,7 +11328,7 @@ s32 ive_sad(struct ive_device *ndev, ive_src_image_s *pstSrc1,
 			writel(wdma_sad_thr_ctl_c.dma_segnum.val,
 			       (IVE_BLK_BA[dev_id].SAD_WDMA_THR + ISP_DMA_CTL_DMA_SEGNUM));
 		}
-		#endif
+#endif
 	} else {
 		wdma_sad_thr_ctl_c.sys_control.reg_base_sel = 0;
 		wdma_sad_thr_ctl_c.base_addr.reg_basel = 0;
@@ -11268,7 +11377,6 @@ s32 ive_sad(struct ive_device *ndev, ive_src_image_s *pstSrc1,
 		   (IVE_BLK_BA[dev_id].SAD_WDMA_THR + ISP_DMA_CTL_DMA_SEGLEN));
 	writel(wdma_sad_thr_ctl_c.dma_stride.val,
 		   (IVE_BLK_BA[dev_id].SAD_WDMA_THR + ISP_DMA_CTL_DMA_STRIDE));
-	ndev->cur_optype = MOD_SAD;
 	ret = ive_go(ndev, &ive_top_c, instant,
 			 IVE_TOP_REG_FRAME_DONE_SAD_MASK, MOD_SAD, dev_id);
 
@@ -11583,7 +11691,7 @@ s32 ive_ccl(struct ive_device *ndev, ive_image_s *src_dst,
 		ccl_src_rdma_label.base_addr.reg_basel = srcAddr & 0xffffffff;
 		ccl_src_rdma_label.sys_control.reg_baseh = (srcAddr >> 32) & 0xffffffff;
 		ccl_src_rdma_label.sys_control.reg_base_sel = 1;
-		#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 		if ((src_dst->width & 0xF) != 0) { //need verify
 			ccl_src_rdma_label.dma_dummy.reg_byte_mode = 1;
 			ccl_src_rdma_label.sys_control.reg_stride_sel = 1;
@@ -11593,7 +11701,7 @@ s32 ive_ccl(struct ive_device *ndev, ive_image_s *src_dst,
 			writel(ccl_src_rdma_label.dma_dummy.val,
 			(IVE_BLK_BA[dev_id].CCL_SRC_RDMA + ISP_DMA_CTL_DMA_DUMMY));
 		}
-		#endif
+#endif
 		writel(ccl_src_rdma_label.base_addr.val,
 			(IVE_BLK_BA[dev_id].CCL_SRC_RDMA + ISP_DMA_CTL_BASE_ADDR));
 		writel(ccl_src_rdma_label.sys_control.val,
@@ -11603,7 +11711,7 @@ s32 ive_ccl(struct ive_device *ndev, ive_image_s *src_dst,
 		ccl_dst_wdma_label.base_addr.reg_basel = srcAddr & 0xffffffff;
 		ccl_dst_wdma_label.sys_control.reg_baseh = (srcAddr >> 32) & 0xffffffff;
 		ccl_dst_wdma_label.sys_control.reg_base_sel = 1;
-		#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 		if ((src_dst->width & 0xF) != 0) {
 			ccl_dst_wdma_label.dma_dummy.reg_byte_mode = 1;
 			ccl_dst_wdma_label.sys_control.reg_stride_sel = 1;
@@ -11613,7 +11721,7 @@ s32 ive_ccl(struct ive_device *ndev, ive_image_s *src_dst,
 			writel(ccl_dst_wdma_label.dma_dummy.val,
 			(IVE_BLK_BA[dev_id].CCL_DST_WDMA + ISP_DMA_CTL_DMA_DUMMY));
 		}
-		#endif
+#endif
 		writel(ccl_dst_wdma_label.base_addr.val,
 			(IVE_BLK_BA[dev_id].CCL_DST_WDMA + ISP_DMA_CTL_BASE_ADDR));
 		writel(ccl_dst_wdma_label.sys_control.val,
@@ -11622,7 +11730,7 @@ s32 ive_ccl(struct ive_device *ndev, ive_image_s *src_dst,
 		ccl_src_rdma_relabel.base_addr.reg_basel = srcAddr & 0xffffffff;
 		ccl_src_rdma_relabel.sys_control.reg_baseh = (srcAddr >> 32) & 0xffffffff;
 		ccl_src_rdma_relabel.sys_control.reg_base_sel = 1;
-		#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 		if ((src_dst->width & 0xF) != 0) {
 			ccl_src_rdma_relabel.dma_dummy.reg_byte_mode = 1;
 			ccl_src_rdma_relabel.sys_control.reg_stride_sel = 1;
@@ -11632,7 +11740,7 @@ s32 ive_ccl(struct ive_device *ndev, ive_image_s *src_dst,
 			writel(ccl_src_rdma_relabel.dma_dummy.val,
 			(IVE_BLK_BA[dev_id].CCL_SRC_RDMA_RELABEL + ISP_DMA_CTL_DMA_DUMMY));
 		}
-		#endif
+#endif
 		writel(ccl_src_rdma_relabel.base_addr.val,
 			(IVE_BLK_BA[dev_id].CCL_SRC_RDMA_RELABEL + ISP_DMA_CTL_BASE_ADDR));
 		writel(ccl_src_rdma_relabel.sys_control.val,
@@ -11641,7 +11749,7 @@ s32 ive_ccl(struct ive_device *ndev, ive_image_s *src_dst,
 		ccl_dst_wdma_relabel.base_addr.reg_basel = srcAddr & 0xffffffff;
 		ccl_dst_wdma_relabel.sys_control.reg_baseh = (srcAddr >> 32) & 0xffffffff;
 		ccl_dst_wdma_relabel.sys_control.reg_base_sel = 1;
-		#ifdef MEDIA_V3
+#ifdef MEDIA_V3
 		if ((src_dst->width & 0xF) != 0) { //need verify
 			ccl_dst_wdma_relabel.dma_dummy.reg_byte_mode = 1;
 			ccl_dst_wdma_relabel.sys_control.reg_stride_sel = 1;
@@ -11651,7 +11759,7 @@ s32 ive_ccl(struct ive_device *ndev, ive_image_s *src_dst,
 			writel(ccl_dst_wdma_relabel.dma_dummy.val,
 			(IVE_BLK_BA[dev_id].CCL_DST_WDMA_RELABEL + ISP_DMA_CTL_DMA_DUMMY));
 		}
-		#endif
+#endif
 		writel(ccl_dst_wdma_relabel.base_addr.val,
 			(IVE_BLK_BA[dev_id].CCL_DST_WDMA_RELABEL + ISP_DMA_CTL_BASE_ADDR));
 		writel(ccl_dst_wdma_relabel.sys_control.val,
@@ -11673,7 +11781,6 @@ s32 ive_ccl(struct ive_device *ndev, ive_image_s *src_dst,
 	ive_top_c->reg_h10.reg_ccl_top_enable = 1;
 	writel(ive_top_c->reg_h10.val, (IVE_BLK_BA[dev_id].IVE_TOP + IVE_TOP_REG_H10));
 
-	ndev->cur_optype = MOD_CCL;
 	ret = ive_go(ndev, ive_top_c, instant, IVE_TOP_REG_FRAME_DONE_CCL_MASK,
 			   MOD_CCL, dev_id);
 
@@ -12073,8 +12180,14 @@ static s32 _hw_stcandi_corner(struct ive_device *ndev, ive_src_image_s *pstSrc,
 	set_isp_rdma(MOD_STCANDI, NULL, dev_id);
 	set_rdma_eigval(pstSrc, rdma_eigval_ctl_c, dev_id);
 
-	rdma_eigval_ctl_c->dma_stride.reg_stride = pstSrc->stride[0] * 2;
-	writel(rdma_eigval_ctl_c->dma_stride.val, (IVE_BLK_BA[dev_id].RDMA_EIGVAL + ISP_DMA_CTL_DMA_STRIDE));
+#ifdef MEDIA_V3
+	/* Only override stride for non-16-aligned width; otherwise keep the
+	 * correct value set by set_rdma_eigval() (pstSrc is stEigenMap, S8C2). */
+	if ((pstSrc->width & 0xF) != 0) {
+		rdma_eigval_ctl_c->dma_stride.reg_stride = pstSrc->stride[0] * 2;
+		writel(rdma_eigval_ctl_c->dma_stride.val, (IVE_BLK_BA[dev_id].RDMA_EIGVAL + ISP_DMA_CTL_DMA_STRIDE));
+	}
+#endif
 
 	ive_top_c->reg_3.reg_mapmux_rdma_sel = 1;
 	ive_top_c->reg_3.reg_ive_rdma_eigval_en = 1;
@@ -12085,7 +12198,6 @@ static s32 _hw_stcandi_corner(struct ive_device *ndev, ive_src_image_s *pstSrc,
 	ive_filterop_c->reg_h14.reg_op_c_wdma_en = 0;
 	writel(ive_filterop_c->reg_h14.val,
 		   (IVE_BLK_BA[dev_id].FILTEROP + IVE_FILTEROP_REG_H14));
-	ndev->cur_optype = MOD_STCANDI;
 	if (pstSrc->width > 480) {
 		ret = emit_tile(ndev, ive_top_c, ive_filterop_c, img_in_c,
 				   wdma_y_ctl_c, NULL, NULL, rdma_eigval_ctl_c,
@@ -12211,7 +12323,6 @@ s32 ive_stcandi_corner(struct ive_device *ndev,
 				   &max_eig, instant, ive_top_c,
 				   &ive_filterop_c, &img_in_c, &wdma_y_ctl_c, dev_id);
 	}
-
 	g_u32SizeS8C2 = u32SizeS8C2;
 	g_u16MaxEig = max_eig;
 	g_pStCandiCornerCtrl = pstStCandiCornerCtrl;
@@ -12228,7 +12339,102 @@ s32 ive_stcandi_corner(struct ive_device *ndev,
 	kfree(ive_top_c);
 	return ret;
 }
+#ifdef MEDIA_V3
+static int32_t ive_ion_alloc(uint64_t *addr_p, void **addr_v, uint8_t *name,
+	uint32_t len, uint32_t is_cached, int* dmabuf_fd)
+{
+	int32_t ret = 0;
+	struct dma_buf *dmabuf;
+	struct ion_buffer *ionbuf;
+	uint8_t *owner_name = NULL;
 
+	//vpp heap
+	*dmabuf_fd = bm_ion_alloc(0x1, len, is_cached);
+	if (*dmabuf_fd < 0) {
+		TRACE_IVE(IVE_DBG_ERR, "bm_ion_alloc len=0x%x failed\n", len);
+		return -ENOMEM;
+	}
+
+	dmabuf = dma_buf_get(*dmabuf_fd);
+	if (!dmabuf) {
+		TRACE_IVE(IVE_DBG_ERR, "allocated get dmabuf failed\n");
+		return -ENOMEM;
+	}
+
+	ionbuf = (struct ion_buffer *)dmabuf->priv;
+	owner_name = vmalloc(MAX_ION_BUFFER_NAME);
+	if (name)
+		strncpy(owner_name, name, MAX_ION_BUFFER_NAME);
+	else
+		strncpy(owner_name, "anonymous", MAX_ION_BUFFER_NAME);
+
+	ionbuf->name = owner_name;
+
+	ret = dma_buf_begin_cpu_access(dmabuf, DMA_TO_DEVICE);
+	if (ret < 0) {
+		TRACE_IVE(IVE_DBG_ERR, "dma_buf_begin_cpu_access failed\n");
+		dma_buf_put(dmabuf);
+		return ret;
+	}
+
+	*addr_p = ionbuf->paddr;
+	*addr_v = ionbuf->vaddr;
+
+	return ret;
+}
+
+static int32_t ive_ion_free(int dmabuf_fd)
+{
+	struct dma_buf *dmabuf;
+
+	dmabuf = dma_buf_get(dmabuf_fd);
+	if (!dmabuf) {
+		TRACE_IVE(IVE_DBG_ERR, "free get dmabuf failed\n");
+		return -ENOMEM;
+	}
+
+	dma_buf_end_cpu_access(dmabuf, DMA_TO_DEVICE);
+	dma_buf_put(dmabuf);
+
+	bm_ion_free(dmabuf_fd);
+	return 0;
+}
+
+void stcandicorner_workaround(struct ive_device *ndev)
+{
+	int dmabuf_fd[3];
+	u32 u32Len, i;
+	ive_image_s pstSrc, pstDst;
+	ive_st_candi_corner_ctrl_s stStCandiCornerCtrl;
+
+	pstSrc.type = IVE_IMAGE_TYPE_U8C1;
+	pstSrc.stride[0] = 64;
+	pstSrc.width = 64;
+	pstSrc.height = 64;
+	pstDst.type = IVE_IMAGE_TYPE_U8C1;
+	pstDst.stride[0] = 64;
+	pstDst.width = 64;
+	pstDst.height = 64;
+	u32Len = pstSrc.stride[0] * 64;
+	ive_ion_alloc(&pstSrc.phy_addr[0], (void **)&pstSrc.vir_addr[0],
+		"st_src_ive_mesh", u32Len, false, &dmabuf_fd[0]);
+	ive_ion_alloc(&pstDst.phy_addr[0], (void **)&pstDst.vir_addr[0],
+		"st_dst_ive_mesh", u32Len, false, &dmabuf_fd[1]);
+	stStCandiCornerCtrl.quality_level = 25;
+	ive_ion_alloc((u64 *)&stStCandiCornerCtrl.mem.phy_addr,
+		(void **)&stStCandiCornerCtrl.mem.vir_addr,
+		"st_ive_mesh", 4 * pstSrc.height * pstSrc.stride[0] +
+		sizeof(ive_st_max_eig_s), false, &dmabuf_fd[2]);
+
+	for (i = 0; i < IVE_DEV_MAX; i++) {
+		ive_stcandi_corner(ndev, &pstSrc,
+			&pstDst, &stStCandiCornerCtrl, 0, i);
+	}
+	ive_ion_free(dmabuf_fd[0]);
+	ive_ion_free(dmabuf_fd[1]);
+	ive_ion_free(dmabuf_fd[2]);
+}
+#else
 void stcandicorner_workaround(struct ive_device *ndev)
 {
 	u32 u32Len, i;
@@ -12262,11 +12468,14 @@ void stcandicorner_workaround(struct ive_device *ndev)
 	base_ion_free(pstDst.phy_addr[0]);
 	base_ion_free(stStCandiCornerCtrl.mem.phy_addr);
 }
+#endif
 
 irqreturn_t platform_ive_irq(struct ive_device *ndev, int dev_id)
 {
 	complete(&ndev->core[dev_id].frame_done);
-	stop_vld_time(ndev->cur_optype, ndev->core[dev_id].tile_num, &ndev->core[dev_id]);
+	/* Use the per-core type set by ive_go(); cores may run different ops. */
+	stop_vld_time(ndev->core[dev_id].cur_optype, ndev->core[dev_id].tile_num,
+		      &ndev->core[dev_id]);
 	return IRQ_HANDLED;
 }
 

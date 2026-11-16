@@ -2811,10 +2811,9 @@ int vo_recv_frame(mmf_chn_s chn, vb_blk blk)
 		chn_ctx->frame_num++;
 	}
 	FIFO_PUSH(&jobs->waitq, vb);
-	mutex_unlock(&jobs->lock);
-
 	atomic_fetch_add(1, &vb->usr_cnt);
 	atomic_long_fetch_or(BIT(chn.mod_id), &vb->mod_ids);
+	mutex_unlock(&jobs->lock);
 
 	mutex_lock(&g_vo_ctx->layer_ctx[chn.dev_id].layer_lock);
 	g_vo_ctx->layer_ctx[chn.dev_id].layer_update_mask |= BIT(chn.chn_id);

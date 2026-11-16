@@ -1088,10 +1088,19 @@ static void venc_process_bsbuf_full(void *handle)
 
     // step 4
 #ifdef PLATFORM_SOC
-    ptr_read &= 0xFFFFFFFF;
-    vdi_read_memory(pst_handle->core_idx, ptr_read
+    /* ptr_read is the 40-bit MMU-virtual addr (ddr_map high bits included),
+     * vdi_read_memory matches it against vpu_buffer_pool, where the pool
+     * stores the same 40-bit form (see phys_addr_36bit notes in vdi.c).
+     * Mask with the full 64-bit to keep it intact; masking 32 bits here
+     * (e43c9f9a) broke the pool lookup and silently corrupted the frame. */
+    ptr_read &= 0xFFFFFFFFFFFFFFFF;
+    ret = vdi_read_memory(pst_handle->core_idx, ptr_read
             , (unsigned char *)(pst_bsfull_info->extra_vb_buffer.virt_addr + pst_bsfull_info->bs_size)
             , cur_encoded_size,  VPU_STREAM_ENDIAN);
+    if (ret < 0) {
+        VLOG(ERR, "bsbuf_full: prefix readback failed (rd:0x%lx len:%d), frame will be corrupt\n"
+            , (unsigned long)ptr_read, cur_encoded_size);
+    }
 #else
     pcie_memcpy_c2c(pst_bsfull_info->extra_vb_buffer.phys_addr + pst_bsfull_info->bs_size, ptr_read, cur_encoded_size);
 #endif
@@ -1346,7 +1355,7 @@ static int venc_process_frame_done(void* handle, int async_mode)
         encode_pack.u32AvgCtuQp = output_info.avgCtuQp;
         encode_pack.bUsed = FALSE;
         encode_pack.u32EncHwTime =
-                (output_info.encEncodeEndTick - output_info.encHostCmdTick)*cyclePerTick/(VPU_STAT_CYCLES_CLK/1000000);
+                (output_info.encEncodeEndTick - output_info.encHostCmdTick)*cyclePerTick/(VENC_STAT_CYCLES_CLK/1000000);
         if (output_info.encSrcIdx >= 0 && output_info.encSrcIdx < MAX_SRC_BUFFER_NUM) {
             encode_pack.u64CustomMapAddr = pst_handle->input_frame[output_info.encSrcIdx].custom_map_addr;
         }

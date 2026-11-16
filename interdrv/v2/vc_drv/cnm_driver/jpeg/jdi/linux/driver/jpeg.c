@@ -51,7 +51,13 @@
 
 #define MAX_JPU_STAT_WIN_SIZE  10
 #define JPU_INFO_STAT_INTERVAL 100
+/* X2 cv84x6 (MEDIA_V3): JPG cclk 800M, ND bin keeps 800M (chip-side decision).
+ * A2 cv186x: clk_vesys_jpeg_* 650M. */
+#if defined(MEDIA_V3)
+#define JPU_STAT_CYCLES  800000000
+#else
 #define JPU_STAT_CYCLES  650000000
+#endif
 
 
 #include "../../../jpuapi/jpuconfig.h"
@@ -163,13 +169,28 @@ typedef struct _jpu_power_ctrl_ {
     struct clk *jpu_sys_clk[MAX_NUM_JPU_CORE];
     struct clk *jpu_apb_clk[MAX_NUM_JPU_CORE];
     struct clk *jpu_src;
+#ifdef MEDIA_V3
+    struct clk *jpu_fab_200m;
+    struct clk *jpu_fab_1p2g;
+#endif
 } jpu_power_ctrl;
 
+#ifdef MEDIA_V3
 static const char *const jpu_clk_name[2*MAX_NUM_JPU_CORE+1] = {
             "jpeg_vesys0", "jpeg_vesys1", "jpeg_vesys2",
             "jpeg_apb0", "jpeg_apb1", "jpeg_apb2",
             "jpeg_src",
 };
+#else
+/* cv186x: MAX_NUM_JPU_CORE is 4, so the table needs all 9 entries. A
+ * 7-entry initializer leaves [7]/[8] NULL and every handle past index 2
+ * lands on the wrong gate (f8d59acab regression). */
+static const char *const jpu_clk_name[2*MAX_NUM_JPU_CORE+1] = {
+            "jpeg_vesys0", "jpeg_vesys1", "jpeg_vesys2", "jpeg_vesys3",
+            "jpeg_apb0", "jpeg_apb1", "jpeg_apb2", "jpeg_apb3",
+            "jpeg_src",
+};
+#endif
 #ifdef MEDIA_V3
 static int s_jpu_reg_phy_base[MAX_NUM_JPU_CORE] = {0x22020000, 0x22030000, 0x22040000};
 #else
@@ -297,13 +318,44 @@ void jpu_sw_top_reset(int core_idx)
     virt_top_reset_addr = (unsigned long)platform_ioremap(JPEG_TOP_RESET_REG, 4);
     origin_value = platform_readl(JPEG_TOP_RESET_REG, virt_top_reset_addr);
     DPRINTK("[JPUDRV] jpu_top_reset: origin_value = 0x%lx\n", origin_value);
+    /* The final write-back of origin_value is what releases reset. If a
+     * previous pulse left this core's reset bit stuck at the asserted level,
+     * origin_value carries that stuck level and the write-back would re-arm
+     * the self-locking reset instead of releasing it. So force this core's
+     * bit to the "reset released" level before using origin_value, touching
+     * no other bit. The asserted/released polarity differs by platform:
+     *   MEDIA_V3 : bit_mask = (1<<N), 1 = reset asserted -> release = clear bit
+     *   else     : bit_mask = ~(1<<N), 0 = reset asserted -> release = set bit
+     */
 #ifdef MEDIA_V3
+    origin_value &= ~bit_mask;
     platform_writel(JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value | bit_mask);
 #else
+    origin_value |= ~bit_mask;
     platform_writel(JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value & bit_mask);
 #endif
-    udelay(1);
+    udelay(10);
     platform_writel(JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value);
+    /* verify the reset bit actually returned to the released level; a stuck
+     * bit leaves the core in reset (MMIO reads 0, no irq) and only a retry
+     * can release it. The "still asserted" test differs by polarity. */
+    {
+        int retry;
+        for (retry = 0; retry < 3; retry++) {
+#ifdef MEDIA_V3
+            if (!(platform_readl(JPEG_TOP_RESET_REG, virt_top_reset_addr) & bit_mask))
+                break;
+#else
+            if (platform_readl(JPEG_TOP_RESET_REG, virt_top_reset_addr) & ~bit_mask)
+                break;
+#endif
+            platform_writel(JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value);
+            udelay(10);
+        }
+        if (retry >= 3)
+            JLOG(ERR, "[JPUDRV] jpu_top_reset: core %d reset bit stuck, reg=0x%x\n",
+                 core_idx, platform_readl(JPEG_TOP_RESET_REG, virt_top_reset_addr));
+    }
     platform_iounmap((void *)virt_top_reset_addr);
     mutex_unlock(&s_jpu_lock);
 
@@ -720,12 +772,27 @@ int jpu_register_clk(struct platform_device *pdev)
         }
     }
 
-    jpu_pwm_ctrl.jpu_src = devm_clk_get(&pdev->dev, jpu_clk_name[7]);
+    jpu_pwm_ctrl.jpu_src = devm_clk_get(&pdev->dev, jpu_clk_name[2 * MAX_NUM_JPU_CORE]);
     if (IS_ERR(jpu_pwm_ctrl.jpu_src)) {
         ret = PTR_ERR(jpu_pwm_ctrl.jpu_src);
-        dev_err(&pdev->dev, "failed to retrieve jpu %s clock",  jpu_clk_name[7]);
+        dev_err(&pdev->dev, "failed to retrieve jpu %s clock", jpu_clk_name[2 * MAX_NUM_JPU_CORE]);
         return ret;
     }
+
+#ifdef MEDIA_V3
+    jpu_pwm_ctrl.jpu_fab_200m = devm_clk_get(&pdev->dev, "jpeg_fab_200m");
+    if (IS_ERR(jpu_pwm_ctrl.jpu_fab_200m)) {
+        ret = PTR_ERR(jpu_pwm_ctrl.jpu_fab_200m);
+        dev_err(&pdev->dev, "failed to retrieve jpeg_fab_200m clock");
+        return ret;
+    }
+    jpu_pwm_ctrl.jpu_fab_1p2g = devm_clk_get(&pdev->dev, "jpeg_fab_1p2g");
+    if (IS_ERR(jpu_pwm_ctrl.jpu_fab_1p2g)) {
+        ret = PTR_ERR(jpu_pwm_ctrl.jpu_fab_1p2g);
+        dev_err(&pdev->dev, "failed to retrieve jpeg_fab_1p2g clock");
+        return ret;
+    }
+#endif
 
     return 0;
 }
@@ -989,25 +1056,42 @@ void jpu_clk_put(struct clk *clk)
 }
 void jpu_clk_enable(int core_idx)
 {
-    if (!__clk_is_enabled(jpu_pwm_ctrl.jpu_sys_clk[core_idx]))
-        clk_prepare_enable(jpu_pwm_ctrl.jpu_sys_clk[core_idx]);
-
+#if defined(MEDIA_V3)
+    /* cv84x6: SRC[core](sys+apb)+AXI+FAB_1P2G shared with VENC via one dts node; CCF merges enable_count. */
+    clk_prepare_enable(jpu_pwm_ctrl.jpu_sys_clk[core_idx]);
+    clk_prepare_enable(jpu_pwm_ctrl.jpu_apb_clk[core_idx]);
     clk_prepare_enable(jpu_pwm_ctrl.jpu_src);
-
-    if (!__clk_is_enabled(jpu_pwm_ctrl.jpu_apb_clk[core_idx]))
-        clk_prepare_enable(jpu_pwm_ctrl.jpu_apb_clk[core_idx]);
+    clk_prepare_enable(jpu_pwm_ctrl.jpu_fab_1p2g);
+    /* fab_200m: vesys reg-bus clk, always-on (gating hangs the board). */
+    if (!IS_ERR_OR_NULL(jpu_pwm_ctrl.jpu_fab_200m) &&
+        !__clk_is_enabled(jpu_pwm_ctrl.jpu_fab_200m))
+        clk_prepare_enable(jpu_pwm_ctrl.jpu_fab_200m);
+#else
+    /* cv186x: these are JPEG-private gates (src2 + per-core core/apb), safe
+     * to gate on demand. Plain paired calls — no __clk_is_enabled guards:
+     * the bootloader leaves the gates on with CCF count 0, so a guarded
+     * enable is a no-op while the guarded disable still fires and drives
+     * the enable_count negative ("already disabled" splat). ve_axi_vesys
+     * (the shared VE/JPEG bus gate) is deliberately NOT held here. */
+    clk_prepare_enable(jpu_pwm_ctrl.jpu_sys_clk[core_idx]);
+    clk_prepare_enable(jpu_pwm_ctrl.jpu_src);
+    clk_prepare_enable(jpu_pwm_ctrl.jpu_apb_clk[core_idx]);
+#endif
 }
 
 void  jpu_clk_disable(int core_idx)
 {
-    if (__clk_is_enabled(jpu_pwm_ctrl.jpu_sys_clk[core_idx]))
-        clk_disable_unprepare(jpu_pwm_ctrl.jpu_sys_clk[core_idx]);
-
-    if (__clk_is_enabled(jpu_pwm_ctrl.jpu_src))
-        clk_disable_unprepare(jpu_pwm_ctrl.jpu_src);
-
-    if (__clk_is_enabled(jpu_pwm_ctrl.jpu_apb_clk[core_idx]))
-        clk_disable_unprepare(jpu_pwm_ctrl.jpu_apb_clk[core_idx]);
+#if defined(MEDIA_V3)
+    /* paired disable of the 4 per-core shared gates; fab_200m stays always-on. */
+    clk_disable_unprepare(jpu_pwm_ctrl.jpu_fab_1p2g);
+    clk_disable_unprepare(jpu_pwm_ctrl.jpu_src);
+    clk_disable_unprepare(jpu_pwm_ctrl.jpu_apb_clk[core_idx]);
+    clk_disable_unprepare(jpu_pwm_ctrl.jpu_sys_clk[core_idx]);
+#else
+    clk_disable_unprepare(jpu_pwm_ctrl.jpu_sys_clk[core_idx]);
+    clk_disable_unprepare(jpu_pwm_ctrl.jpu_src);
+    clk_disable_unprepare(jpu_pwm_ctrl.jpu_apb_clk[core_idx]);
+#endif
 }
 #endif
 

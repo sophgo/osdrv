@@ -477,6 +477,7 @@ struct cif_ctx {
 	struct cif_param	*cur_config;
 	uint16_t		mac_num;
 	uint16_t		phy_mode;
+	uint32_t		clk_dir_bits;	/* sensor_phy_top reg_4c bits set by this link */
 };
 
 /*
@@ -629,6 +630,7 @@ int cif_get_csi_phy_state(struct cif_ctx *ctx, union mipi_phy_state *state);
 void cif_set_hs_settle(struct cif_ctx *ctx, uint8_t hs_settle);
 void cif_set_bt_fmt_out(struct cif_ctx *ctx, enum ttl_bt_fmt_out fmt_out);
 void cif_set_clk_dir(struct cif_ctx *ctx, enum cif_clk_dir_e dir);
+void cif_clr_clk_dir(struct cif_ctx *ctx, uint32_t keep_bits);
 void cif_set_ttl_pinmux(struct cif_ctx *ctx,
 			enum ttl_vi_from_e vi, enum ttl_vi_func_e func, uint32_t pad);
 void cif_set_mac_vi_pinmux(struct cif_ctx *ctx,

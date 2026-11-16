@@ -159,6 +159,14 @@ typedef struct {
 	volatile isp_dma_ctl_dma_slicesize_c dma_slicesize;
 	volatile isp_dma_ctl_dma_dummy_c dma_dummy;
 } isp_dma_ctl_c;
+
+#ifdef MEDIA_V3
+#define _ISP_DMA_CTL_DUMMY_BYTE_MODE_INIT \
+	.dma_dummy.reg_byte_mode = 0x0,
+#else
+#define _ISP_DMA_CTL_DUMMY_BYTE_MODE_INIT
+#endif
+
 #ifdef __cplusplus
 
 #pragma GCC diagnostic push
@@ -248,10 +256,7 @@ static void isp_dma_ctl_print(isp_dma_ctl_c* p) {
 	/*.dma_dummy.reg_seglen_less16_enable = */0x1,\
 	/*.dma_dummy.reg_sync_patch_enable = */0x1,\
 	/*.dma_dummy.reg_trig_patch_enable = */0x1,\
-#ifdef MEDIA_V3\
-		/*.dma_dummy.reg_byte_mode = */0x0,\
-#endif
-}\
+	}\
 };
 #else /* !ifdef __cplusplus */
 #define _DEFINE_isp_dma_ctl_c \
@@ -276,6 +281,7 @@ static void isp_dma_ctl_print(isp_dma_ctl_c* p) {
 	.dma_dummy.reg_seglen_less16_enable = 0x1,\
 	.dma_dummy.reg_sync_patch_enable = 0x1,\
 	.dma_dummy.reg_trig_patch_enable = 0x1,\
+	_ISP_DMA_CTL_DUMMY_BYTE_MODE_INIT\
 }
 #endif /* ifdef __cplusplus */
 #endif //__REG_ISP_DMA_CTL_STRUCT_H__
