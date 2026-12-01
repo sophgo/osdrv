@@ -219,7 +219,7 @@ static bool vpss_check_tile(struct vpss_device *device, struct vpss_job *job)
 	u8 i;
 	u16 dev_max_w;
 
-	memset(&job->tile_ctx, 0, sizeof(job->tile_ctx));
+	osal_memset(&job->tile_ctx, 0, sizeof(job->tile_ctx));
 
 	if (device->is_online) {
 		/* online: tile info comes from ISP callback (online_param) */

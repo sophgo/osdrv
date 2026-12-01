@@ -89,6 +89,10 @@ int sys_comm_set_base_addr(void *top, void *rtc)
 {
 	top_base = (uintptr_t)top;
 	rtc_base = (uintptr_t)rtc;
+	if (!top_base || !rtc_base) {
+		TRACE_SYS(DBG_WARN, "CVITEK SYS base address cleared\n");
+		return 0;
+	}
 
 	TRACE_SYS(DBG_WARN, "CVITEK CHIP ID = %d\n", sys_comm_read_chip_id());
 

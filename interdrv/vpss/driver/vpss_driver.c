@@ -96,22 +96,47 @@ static int vpss_remove(osal_platform_device *pdev)
 	return 0;
 }
 
+static int vpss_suspend(void *private_data)
+{
+	struct vpss_drv_dev *ndev = (struct vpss_drv_dev *)private_data;
+
+	if (!ndev)
+		return OSAL_EINVAL;
+
+	return vpss_drv_suspend(ndev);
+}
+
+static int vpss_resume(void *private_data)
+{
+	struct vpss_drv_dev *ndev = (struct vpss_drv_dev *)private_data;
+
+	if (!ndev)
+		return OSAL_EINVAL;
+
+	return vpss_drv_resume(ndev);
+}
+
+static osal_pmops vpss_pm_ops = {
+	.pm_suspend = vpss_suspend,
+	.pm_resume = vpss_resume,
+};
+
 static osal_platform_driver vpss_driver = {
 	.name = VPSS_DRV_NAME,
 	.probe = vpss_probe,
 	.remove = vpss_remove,
+	.pmops = &vpss_pm_ops,
 	.of_match_table = VPSS_MATCH_DTS,
 	.resource_table = vpss_resource_table,
 	.resource_count = sizeof(vpss_resource_table) / sizeof(vpss_resource_table[0]),
 };
 
-osal_module_platform_driver(vpss_driver);
+osal_module_platform_driver(vpss_driver, 5);
 OSAL_MODULE_DESCRIPTION("Soph SoC VPSS driver");
 OSAL_MODULE_LICENSE("GPL");
 
-#if defined(CONFIG_KERNEL_RHINO)
+#ifndef __linux__
 #include <stdlib.h>
-#include <aos/cli.h>
 
 long vpss_driver_ioctl(unsigned int cmd, unsigned long arg)
 {
@@ -143,18 +168,18 @@ long vpss_driver_ioctl(unsigned int cmd, unsigned long arg)
 	return OSAL_EINVAL;
 }
 
-static void set_vpss_log_level(int32_t argc, char **argv)
+static void set_vpss_log_level(int argc, char **argv)
 {
 	int level;
 
 	if (argc >= 2) {
 		level = atoi(argv[1]);
-		aos_debug_printf("Set vpss_log_lv, (%d) -> (%d).\n", vpss_log_lv, level);
+		osal_printf("Set vpss_log_lv, (%d) -> (%d).\n", vpss_log_lv, level);
 		vpss_log_lv = level;
 	} else {
-		aos_debug_printf("vpss_log_lv = %d.\n", vpss_log_lv);
+		osal_printf("vpss_log_lv = %d.\n", vpss_log_lv);
 	}
 }
 
-ALIOS_CLI_CMD_REGISTER(set_vpss_log_level, vpss_log_lv, set_vpss_log_lv);
+OSAL_CLI_CMD_REGISTER(set_vpss_log_level, vpss_log_lv, set_vpss_log_lv);
 #endif

@@ -1,0 +1,6 @@
+config CVI_OSDRV_LDC_ENABLE
+    bool "Build ldc driver"
+    depends on CVI_OSDRV_ENABLE
+    default y
+    help
+      Build the OSDRV ldc (lens distortion correction) kernel driver.

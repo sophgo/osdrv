@@ -17,19 +17,19 @@ static void _pix_fmt_to_string(enum _pixel_format_e pix_fmt, char *str, int len)
 {
 	switch (pix_fmt) {
 	case PIXEL_FORMAT_8BIT_MODE:
-		strncpy(str, "256LUT", len);
+		osal_strncpy(str, "256LUT", len);
 		break;
 	case PIXEL_FORMAT_ARGB_1555:
-		strncpy(str, "ARGB_1555", len);
+		osal_strncpy(str, "ARGB_1555", len);
 		break;
 	case PIXEL_FORMAT_ARGB_4444:
-		strncpy(str, "ARGB_4444", len);
+		osal_strncpy(str, "ARGB_4444", len);
 		break;
 	case PIXEL_FORMAT_ARGB_8888:
-		strncpy(str, "ARGB_8888", len);
+		osal_strncpy(str, "ARGB_8888", len);
 		break;
 	default:
-		strncpy(str, "Unknown Fmt", len);
+		osal_strncpy(str, "Unknown Fmt", len);
 		break;
 	}
 }

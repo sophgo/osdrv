@@ -28,6 +28,7 @@ ccflags-y +=-Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -Wno-e
 
 ccflags-y += -I$(PWD)/../include/common/uapi/ \
              -I$(PWD)/../include/common/kapi/ \
+             -I$(PWD)/../include/common/comm/ \
              -I$(PWD)/../include/chip/$(CHIP_ARCH_L)/uapi/ \
 			 -I$(PWD)/../include/chip/$(CHIP_ARCH_L)/kapi/ \
 			 -I$(PWD)/../osal/include

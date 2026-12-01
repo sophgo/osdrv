@@ -183,7 +183,7 @@ static inline unsigned char ldc_identity_is_match(gdc_identity_attr_s *attr_src,
 {
 	if ((attr_src->mod_id == attr_dst->mod_id)
 		&& (attr_src->id == attr_dst->id)
-		&& (strcmp(attr_src->name, attr_dst->name) == 0))
+		&& (osal_strcmp(attr_src->name, attr_dst->name) == 0))
 		return true;
 	else
 		return false;

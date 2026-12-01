@@ -1,5 +1,5 @@
 #include "osal.h"
-#ifndef CONFIG_KERNEL_RHINO
+#if !defined(CONFIG_KERNEL_RHINO) && !defined(CONFIG_KERNEL_RTT)
 #include <linux/mm.h>
 #endif
 #include "vi_core.h"
@@ -148,7 +148,7 @@ static int vi_release(void *private_data)
 static int vi_mmap(osal_vm *vm, unsigned long start, unsigned long end,
 		   unsigned long vm_pgoff, void *private_data)
 {
-#ifdef CONFIG_KERNEL_RHINO
+#if defined(CONFIG_KERNEL_RHINO) || defined(CONFIG_KERNEL_RTT)
 	(void)vm;
 	(void)start;
 	(void)end;
@@ -639,7 +639,7 @@ static osal_platform_driver vi_driver = {
 	.resource_count = ARRAY_SIZE(vi_resource_table),
 };
 
-osal_module_platform_driver(vi_driver);
+osal_module_platform_driver(vi_driver, 5);
 OSAL_MODULE_DESCRIPTION("Cvitek video input driver");
 OSAL_MODULE_LICENSE("GPL");
 

@@ -1,0 +1,94 @@
+# Dual build system: RT-Thread provides the `building` helper module;
+# AliOS (yoctools) does not. On AliOS the component is built from
+# package.yaml (source_file / build_config) via defconfig.library_yaml().
+try:
+    from building import *
+except ImportError:
+    Import('defconfig')
+    defconfig.library_yaml()
+else:
+
+    cwd = GetCurrentDir()
+    chip = 'cv184x' if GetDepend('SOC_SERIES_CV184X') else 'cv190x'
+
+    # Base (BKE VEPU) encoder + decoder set, always built. Source list mirrors
+    # package.yaml; the coda9 (coda988) backend below is optional.
+    src  = Glob(cwd + '/driver/*.c')
+    src += Glob(cwd + '/driver/common/*.c')
+    src += Glob(cwd + '/driver/common/rc_kernel/*.c')
+    src += Glob(cwd + '/driver/common/rc_kernel/float_point/*.c')
+    src += Glob(cwd + '/driver/enc_api/*.c')
+    src += Glob(cwd + '/driver/enc_api/src/*.c')
+    src += Glob(cwd + '/driver/enc_api/src/base/*.c')
+    src += Glob(cwd + '/driver/enc_api/src/codec/*.c')
+    src += Glob(cwd + '/driver/enc_api/src/hal/*.c')
+    src += Glob(cwd + '/driver/enc_api/src/rc/*.c')
+    src += Glob(cwd + '/driver/vpu_manager/*.c')
+    src += Glob(cwd + '/driver/dec_api/*.c')
+    src += [cwd + '/platform/alios/vpu_dev.c',
+            cwd + '/platform/alios/vc_os_ioctl.c']
+    if GetDepend('CONFIG_VC_SUPPORT_PROC'):
+        src += [cwd + '/platform/alios/vc_drv_proc.c']
+
+    # Module-private headers: own driver headers plus the cvi_osdrv common /
+    # chip uapi+kapi+comm header sets (include flags from
+    # Makefile.interdrv.param). osal headers are exported by osal.
+    osdrv_inc = cwd + '/..'
+    LOCAL_CPPPATH = [cwd + '/driver',
+               cwd + '/driver/include',
+               cwd + '/driver/common',
+               cwd + '/driver/common/rc_kernel/float_point',
+               cwd + '/driver/dec_api',
+               cwd + '/driver/vpu_manager',
+               cwd + '/driver/enc_api',
+               cwd + '/driver/enc_api/include',
+               cwd + '/driver/enc_api/src',
+               cwd + '/driver/enc_api/src/base',
+               cwd + '/driver/enc_api/src/codec',
+               cwd + '/driver/enc_api/src/hal',
+               cwd + '/driver/enc_api/src/include',
+               cwd + '/driver/enc_api/src/rc',
+               cwd + '/platform/alios',
+               osdrv_inc + '/include',
+               osdrv_inc + '/include/common/uapi',
+               osdrv_inc + '/include/common/kapi',
+               osdrv_inc + '/include/common/comm',
+               osdrv_inc + '/include/chip/' + chip + '/uapi',
+               osdrv_inc + '/include/chip/' + chip + '/kapi']
+
+    # Optional coda9 (coda988) H264/H265 encoder backend.
+    coda9 = cwd + '/driver/enc_api/src/coda9'
+    if GetDepend('VC_DRV_CODA988_ENC'):
+        src += Glob(coda9 + '/*.c')
+        src += Glob(coda9 + '/cvi/*.c')
+        src += Glob(coda9 + '/rcKernel/*.c')
+        src += Glob(coda9 + '/rcKernel/cvi_float_point/*.c')
+        src += Glob(coda9 + '/vdi/*.c')
+        src += Glob(coda9 + '/vdi/alios/*.c')
+        src += Glob(coda9 + '/vpuapi/*.c')
+        src += Glob(coda9 + '/vpuapi/coda9/*.c')
+        src += Glob(coda9 + '/vpuapi/wave/common/*.c')
+        src += [coda9 + '/sample/main_enc_cvitest.c']
+        src += Glob(coda9 + '/sample/helper/*.c')
+        src += Glob(coda9 + '/sample/helper/bitstream/*.c')
+        src += Glob(coda9 + '/sample/helper/yuv/*.c')
+        src += Glob(coda9 + '/sample/helper/misc/*.c')
+        LOCAL_CPPPATH += [coda9,
+                    coda9 + '/cvi',
+                    coda9 + '/include',
+                    coda9 + '/sample',
+                    coda9 + '/sample/helper',
+                    coda9 + '/sample/helper/misc',
+                    coda9 + '/sample/helper/bitstream',
+                    coda9 + '/rcKernel',
+                    coda9 + '/rcKernel/cvi_float_point',
+                    coda9 + '/vdi',
+                    coda9 + '/vdi/linux',
+                    coda9 + '/vpuapi',
+                    coda9 + '/vpuapi/coda9',
+                    coda9 + '/vpuapi/wave',
+                    coda9 + '/vpuapi/wave/common']
+
+    group = DefineGroup('cvi_osdrv_vc_drv', src, depend=['CVI_OSDRV_VC_DRV_ENABLE'], LOCAL_CPPPATH=LOCAL_CPPPATH)
+
+    Return('group')

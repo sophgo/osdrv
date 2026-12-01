@@ -5,6 +5,7 @@
 #include "cif_ioctl.h"
 #include "cif_cb.h"
 #include "cif_resource.h"
+#include "snsr_cb.h"
 
 static const char *const cif_irq_name[MAX_LINK_NUM] = {
 	CIF_IRQ_NAME_MAC0,
@@ -113,9 +114,45 @@ static int cif_isr(int irq, void *_link)
 	return OSAL_IRQ_HANDLED;
 }
 
+void i2c_write(struct isp_i2c_data *i2c_data, unsigned short reg_addr, unsigned short data)
+{
+	i2c_data->reg_addr = reg_addr;
+	i2c_data->data = data;
+	vi_sys_cmm_cb_i2c(CVI_SNS_I2C_WRITE, (void *)i2c_data);
+}
+
+void sensor_standby_restart(struct cif_dev *dev, uint32_t devno, bool enable)
+{
+	int i;
+	struct isp_i2c_data *i2c_data;
+	struct sns_ctrl_info *sns_ctrl_info = &dev->link[devno].attr.sns_resume_i2c_info;
+	i2c_data = osal_kzalloc(sizeof(struct isp_i2c_data), OSAL_GFP_KERNEL);
+	if (!i2c_data) {
+		TRACE_CIF(DBG_ERR, "i2c_data kzalloc failed\n");
+		return;
+	}
+
+	i2c_data->i2c_dev = sns_ctrl_info->i2c_base_info.i2c_dev;
+	i2c_data->dev_addr = sns_ctrl_info->i2c_base_info.dev_addr;
+	i2c_data->addr_bytes = sns_ctrl_info->i2c_base_info.addr_bytes;
+	i2c_data->data_bytes = sns_ctrl_info->i2c_base_info.data_bytes;
+	if (enable) {
+		for (i = 0; i < sns_ctrl_info->i2c_base_info.resume_seq_length; i++) {
+			i2c_write(i2c_data, sns_ctrl_info->sns_resume_info[i].addr,
+				sns_ctrl_info->sns_resume_info[i].data);
+		}
+	} else {
+		for (i = 0; i < sns_ctrl_info->i2c_base_info.suspend_seq_length; i++) {
+			i2c_write(i2c_data, sns_ctrl_info->sns_suspend_info[i].addr,
+				sns_ctrl_info->sns_suspend_info[i].data);
+		}
+	}
+	osal_kfree(i2c_data);
+	i2c_data = NULL;
+}
+
 /* ======================== proc ======================== */
 
-#ifdef CONFIG_PROC_FS
 static int cif_proc_read(osal_proc_entry *entry)
 {
 	proc_cif_show(entry);
@@ -138,7 +175,6 @@ static void cif_proc_remove(struct cif_dev *dev)
 {
 	osal_remove_proc_entry(CIF_PROC_NAME, NULL);
 }
-#endif
 
 /* ======================== PM ======================== */
 
@@ -147,18 +183,22 @@ static int cif_pm_suspend(void *private_data)
 	struct cif_dev *dev = (struct cif_dev *)private_data;
 	int i;
 
-	if (!dev)
+	if (!dev) {
+		TRACE_CIF(DBG_INFO, "cif invalid suspend param\n");
 		return 0;
+	}
+
 
 	for (i = 0; i < MAX_LINK_NUM; i++) {
 		dev->is_mac_on[i] = dev->link[i].is_on;
 		dev->saved_attr[i] = dev->link[i].attr;
 		if (dev->is_mac_on[i]) {
+			sensor_standby_restart(dev, i, 0);
 			cif_enable_snsr_clk(dev, i, 0);
 			cif_reset_mipi(dev, i);
 		}
 	}
-
+	cif_proc_remove(dev);
 	TRACE_CIF(DBG_INFO, "cif suspend end\n");
 	return 0;
 }
@@ -171,11 +211,13 @@ static int cif_pm_resume(void *private_data)
 	if (!dev)
 		return 0;
 
+	cif_proc_create(dev);
 	for (i = 0; i < MAX_LINK_NUM; i++) {
 		dev->link[i].attr = dev->saved_attr[i];
 		if (dev->is_mac_on[i]) {
 			cif_set_dev_attr(dev, &dev->link[i].attr);
 			cif_enable_snsr_clk(dev, i, 1);
+			sensor_standby_restart(dev, i, 1);
 		}
 	}
 
@@ -328,9 +370,7 @@ static int cif_probe(osal_platform_device *pdev)
 
 	osal_platform_set_drvdata(pdev, dev);
 
-#ifdef CONFIG_PROC_FS
 	cif_proc_create(dev);
-#endif
 
 	TRACE_CIF(DBG_INFO, "cif probe done\n");
 	return 0;
@@ -357,9 +397,7 @@ static int cif_remove(osal_platform_device *pdev)
 	if (!dev)
 		return 0;
 
-#ifdef CONFIG_PROC_FS
 	cif_proc_remove(dev);
-#endif
 
 	if (cif_core_rm_cb())
 		TRACE_CIF(DBG_ERR, "Failed to rm cif cb\n");
@@ -390,7 +428,7 @@ static osal_platform_driver cif_driver = {
 	.resource_count = ARRAY_SIZE(cif_resource_table),
 };
 
-osal_module_platform_driver(cif_driver);
+osal_module_platform_driver(cif_driver, 5);
 
 OSAL_MODULE_DESCRIPTION("Cvitek Camera Interface Driver");
 OSAL_MODULE_LICENSE("GPL");

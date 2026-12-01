@@ -28,28 +28,28 @@ static int ldc_proc_show_tsk(osal_proc_entry *entry, struct ldc_proc_ctx *pldcCt
 
 	for (j = 0; j < pldcCtx->job_info[idx].task_num; j++) {
 		if (pldcCtx->job_info[idx].tsk_info[j].state == LDC_TASK_STATE_WAIT)
-			strncpy(c, "WAIT", sizeof(c));
+			osal_strncpy(c, "WAIT", sizeof(c));
 		else if (pldcCtx->job_info[idx].tsk_info[j].state == LDC_TASK_STATE_RUNNING)
-			strncpy(c, "RUNNING", sizeof(c));
+			osal_strncpy(c, "RUNNING", sizeof(c));
 		else if (pldcCtx->job_info[idx].tsk_info[j].state == LDC_TASK_STATE_DONE)
-			strncpy(c, "DONE", sizeof(c));
+			osal_strncpy(c, "DONE", sizeof(c));
 		else if (pldcCtx->job_info[idx].tsk_info[j].state == LDC_TASK_STATE_CANCLE)
-			strncpy(c, "CANCEL", sizeof(c));
+			osal_strncpy(c, "CANCEL", sizeof(c));
 		else if (pldcCtx->job_info[idx].tsk_info[j].state == LDC_TASK_STATE_FAIL)
-			strncpy(c, "FAIL", sizeof(c));
+			osal_strncpy(c, "FAIL", sizeof(c));
 		else
-			strncpy(c, "UNKNOWN", sizeof(c));
+			osal_strncpy(c, "UNKNOWN", sizeof(c));
 
 		if (pldcCtx->job_info[idx].tsk_info[j].type == LDC_TASK_TYPE_ROT)
-			strncpy(c2, "ROT", sizeof(c2));
+			osal_strncpy(c2, "ROT", sizeof(c2));
 		else if (pldcCtx->job_info[idx].tsk_info[j].type == LDC_TASK_TYPE_FISHEYE)
-			strncpy(c2, "FISHEYE", sizeof(c2));
+			osal_strncpy(c2, "FISHEYE", sizeof(c2));
 		else if (pldcCtx->job_info[idx].tsk_info[j].type == LDC_TASK_TYPE_AFFINE)
-			strncpy(c2, "AFFINE", sizeof(c2));
+			osal_strncpy(c2, "AFFINE", sizeof(c2));
 		else if (pldcCtx->job_info[idx].tsk_info[j].type == LDC_TASK_TYPE_LDC)
-			strncpy(c2, "LDC", sizeof(c2));
+			osal_strncpy(c2, "LDC", sizeof(c2));
 		else
-			strncpy(c2, "UNKNOWN", sizeof(c2));
+			osal_strncpy(c2, "UNKNOWN", sizeof(c2));
 
 		osal_seq_printf(entry->seqfile, "\t\t%14s%d%15d%15d%15d%15s%15s%15d\n",
 			"#",
@@ -111,15 +111,15 @@ static int ldc_proc_read(osal_proc_entry *entry)
 		osal_memset(c, 0, sizeof(c));
 		idxs[i] = idx;
 		if (pldcCtx->job_info[idx].state == LDC_JOB_WAIT)
-			strncpy(c, "WAIT", sizeof(c));
+			osal_strncpy(c, "WAIT", sizeof(c));
 		else if (pldcCtx->job_info[idx].state == LDC_JOB_FAIL)
-			strncpy(c, "FAIL", sizeof(c));
+			osal_strncpy(c, "FAIL", sizeof(c));
 		else if (pldcCtx->job_info[idx].state == LDC_JOB_WORKING)
-			strncpy(c, "WORKING", sizeof(c));
+			osal_strncpy(c, "WORKING", sizeof(c));
 		else if (pldcCtx->job_info[idx].state == LDC_JOB_END)
-			strncpy(c, "DONE", sizeof(c));
+			osal_strncpy(c, "DONE", sizeof(c));
 		else
-			strncpy(c, "UNKNOWN", sizeof(c));
+			osal_strncpy(c, "UNKNOWN", sizeof(c));
 
 		osal_seq_printf(entry->seqfile, "%9s%d%15s%20s%15d%15d%15d%15s%15d%15d\n",
 			"#",
@@ -162,13 +162,13 @@ static int ldc_proc_read(osal_proc_entry *entry)
 	if (pldcCtx->job_info[idx].handle) {
 		osal_memset(c, 0, sizeof(c));
 		if (pldcCtx->job_info[idx].state == LDC_JOB_END)
-			strncpy(c, "DONE", sizeof(c));
+			osal_strncpy(c, "DONE", sizeof(c));
 		else if (pldcCtx->job_info[idx].state == LDC_JOB_FAIL)
-			strncpy(c, "FAIL", sizeof(c));
+			osal_strncpy(c, "FAIL", sizeof(c));
 		else if (pldcCtx->job_info[idx].state == LDC_JOB_WORKING)
-			strncpy(c, "WORKING", sizeof(c));
+			osal_strncpy(c, "WORKING", sizeof(c));
 		else
-			strncpy(c, "UNKNOWN", sizeof(c));
+			osal_strncpy(c, "UNKNOWN", sizeof(c));
 
 		osal_seq_printf(entry->seqfile, "%9s%d%15s%20s%15d%15d%15d%15s%15d\n",
 			"#",
@@ -259,9 +259,9 @@ static int ldc_proc_read(osal_proc_entry *entry)
 			for (k = 0; k < MAX_CB_CHN_NUM; ++k) {
 				if (ldc_ctx->vb_pool[i][j][k] != VB_INVALID_POOLID) {
 					char dev_str[16], chn_str[16];
-					snprintf(dev_str, sizeof(dev_str), "%s%d",
+					osal_snprintf(dev_str, sizeof(dev_str), "%s%d",
 						(i == 0) ? "Pipe" : (i == 1) ? "Grp" : "Layer", j);
-					snprintf(chn_str, sizeof(chn_str), "Chn%d", k);
+					osal_snprintf(chn_str, sizeof(chn_str), "Chn%d", k);
 					osal_seq_printf(entry->seqfile, "%15s%15s%15s%15d\n",
 						MOD_STRING[(i == 0) ? ID_VI : (i == 1) ? ID_VPSS : ID_VO],
 						dev_str,

@@ -61,6 +61,20 @@ extern unsigned int rgn_log_lv;
 #define TRACE_RGN(level, fmt, ...) do {} while (0)
 #endif /* CONFIG_LOG */
 
+#elif defined(CONFIG_KERNEL_RTT)
+#include <rtthread.h>
+
+#if CONFIG_LOG
+#define TRACE_RGN(level, fmt, ...) \
+	do { \
+		if (level <= rgn_log_lv) { \
+			rt_kprintf("[%u]%s:%d(): " fmt, (unsigned int)rt_tick_get_millisecond(), __func__, __LINE__, ##__VA_ARGS__); \
+		} \
+	} while (0)
+#else
+#define TRACE_RGN(level, fmt, ...) do {} while (0)
+#endif /* CONFIG_LOG */
+
 #else
 #define TRACE_RGN(level, fmt, ...) do {} while (0)
 #endif /* __KERNEL__ */

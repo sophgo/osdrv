@@ -33,12 +33,12 @@ static void _vpss_grp_param_init(vpss_grp grp_id, struct vpss_grp_ctx *grp_ctx)
 	unsigned char i, j, k;
 	struct vpss_csc_matrix mtrx;
 
-	memset(&grp_ctx->grp_crop_info, 0, sizeof(grp_ctx->grp_crop_info));
-	memset(&grp_ctx->frame_crop, 0, sizeof(grp_ctx->frame_crop));
-	memset(&grp_ctx->grp_work_status, 0, sizeof(grp_ctx->grp_work_status));
+	osal_memset(&grp_ctx->grp_crop_info, 0, sizeof(grp_ctx->grp_crop_info));
+	osal_memset(&grp_ctx->frame_crop, 0, sizeof(grp_ctx->frame_crop));
+	osal_memset(&grp_ctx->grp_work_status, 0, sizeof(grp_ctx->grp_work_status));
 
 	for (i = 0; i < grp_ctx->chn_max_num; ++i) {
-		memset(&grp_ctx->chn_ctxs[i], 0, sizeof(grp_ctx->chn_ctxs[i]));
+		osal_memset(&grp_ctx->chn_ctxs[i], 0, sizeof(grp_ctx->chn_ctxs[i]));
 		grp_ctx->chn_ctxs[i].coef = VPSS_SCALE_COEF_BICUBIC;
 		grp_ctx->chn_ctxs[i].align = DEFAULT_ALIGN;
 		grp_ctx->chn_ctxs[i].y_ratio = YRATIO_SCALE;
@@ -107,6 +107,51 @@ static int _notify_vc_sb_mode(u8 grp_id, u8 chn_id, u8 is_online, struct vpss_ch
 
 }
 
+void _check_sbm_frm(struct vpss_ctx *ctx)
+{
+	int i;
+	int sbm_en_num = 0;
+	int frm_en_num = 0;
+	int vpss_sbm_chn = 0;
+	int vpss_sbm_dev = 0;
+	struct vpss_drv_dev *drv_dev = osal_container_of(ctx, struct vpss_drv_dev, ctx);
+	struct vpss_device *device = NULL;
+
+	if (!drv_dev)
+		return;
+
+	//if one sbm
+	for (i = 0; i < VPSS_CORE_NUM; i++) {
+		if (drv_dev->core[i].support_sbm)
+			device = (struct vpss_device *)drv_dev->core[i].data;
+	}
+
+	if (!device)
+		return;
+	vpss_sbm_dev = device->id;
+	for (i = 0; i < VPSS_CORE_NUM; i++) {
+		if (device->core_list[i]->support_sbm)
+			vpss_sbm_chn = i;
+	}
+
+	for (i = 0; i < VPSS_MAX_GRP_NUM; i++) {
+		if (!ctx->grp_ctx[i])
+			continue;
+		if (ctx->grp_ctx[i]->dev_id != vpss_sbm_dev)
+			continue;
+		if (ctx->grp_ctx[i]->chn_ctxs[vpss_sbm_chn].buf_wrap.enable)
+			sbm_en_num++;
+		else
+			frm_en_num++;
+	}
+
+	if (sbm_en_num > 1)
+		sbm_wait_vc_done = true;
+
+	if (sbm_en_num && frm_en_num)
+		sbm_wait_vc_done = true;
+}
+
 static int _notify_vi_tile_info(u8 grp_id, u16 out_height, bool is_sbm)
 {
 	struct vi_cb_tile_info info;
@@ -124,30 +169,6 @@ static int _notify_vi_tile_info(u8 grp_id, u16 out_height, bool is_sbm)
 	exe_cb.data = &info;
 
 	return base_exe_module_cb(&exe_cb);
-}
-
-void _try_release_sb_buffer(struct vpss_ctx *ctx)
-{
-	int i, j;
-	bool sb_enable = false;
-
-	osal_mutex_lock(&ctx->lock);
-	for (i = 0; i < VPSS_MAX_GRP_NUM; i++) {
-		if (ctx->grp_ctx[i] == NULL)
-			continue;
-		for (j = 0; j < ctx->grp_ctx[i]->chn_max_num; j++) {
-			if (ctx->grp_ctx[i]->chn_ctxs[j].buf_wrap.enable) {
-				sb_enable = true;
-				break;
-			}
-		}
-	}
-
-	if ((!sb_enable) && ctx->sb_phy_addr) {
-		osal_ion_free(ctx->sb_phy_addr);
-		ctx->sb_phy_addr = 0;
-	}
-	osal_mutex_unlock(&ctx->lock);
 }
 
 static void _clean_vpss_workq(struct vb_jobs_t *jobs)
@@ -196,8 +217,8 @@ void _clean_chn_vb_jobs(vpss_chn chn_id, struct vpss_grp_ctx *grp_ctx,
 		(chn_attr_old->pixel_format != chn_attr_new->pixel_format) ||
 		(chn_attr_old->mirror != chn_attr_new->mirror) ||
 		(chn_attr_old->flip != chn_attr_new->flip) ||
-		memcmp(&chn_attr_old->aspect_ratio, &chn_attr_new->aspect_ratio, sizeof(aspect_ratio_s)) ||
-		memcmp(&chn_attr_old->normalize, &chn_attr_new->normalize, sizeof(vpss_normalize_s))) {
+		osal_memncmp(&chn_attr_old->aspect_ratio, &chn_attr_new->aspect_ratio, sizeof(aspect_ratio_s)) ||
+		osal_memncmp(&chn_attr_old->normalize, &chn_attr_new->normalize, sizeof(vpss_normalize_s))) {
 		_clean_vpss_workq(&grp_ctx->vb_jobs.outs[chn_id]);
 		_release_vpss_doneq(&grp_ctx->vb_jobs.outs[chn_id]);
 	}
@@ -358,7 +379,10 @@ int vpss_create_grp(vpss_grp grp_id, const vpss_grp_attr_s *grp_attr, struct vps
 	ctx->grp_ctx[grp_id] = grp_ctx;
 	grp_ctx->job_buffer = job_buffer;
 
-	FIFO_INIT(&grp_ctx->jobq, job_num);
+	FIFO_INIT(&grp_ctx->free_jobq, job_num);
+	FIFO_INIT(&grp_ctx->done_jobq, job_num);
+	osal_spin_lock_init(&grp_ctx->jobq_lock);
+	osal_workqueue_init(&grp_ctx->work, vpss_handle_frame_done);
 
 	//todo
 	job = (struct vpss_job *)grp_ctx->job_buffer;
@@ -369,8 +393,7 @@ int vpss_create_grp(vpss_grp grp_id, const vpss_grp_attr_s *grp_attr, struct vps
 		job[i].job_cb = vpss_wkup_frame_done_handle;
 		osal_spin_lock_init(&job[i].lock);
 		osal_atomic_set(&job[i].job_state, VPSS_JOB_END);
-		osal_workqueue_init(&job[i].work, vpss_handle_frame_done);
-		FIFO_PUSH(&grp_ctx->jobq, job + i);
+		FIFO_PUSH(&grp_ctx->free_jobq, job + i);
 	}
 
 	grp_ctx->grp_id = grp_id;
@@ -418,16 +441,29 @@ int vpss_destroy_grp(vpss_grp grp_id, struct vpss_drv_dev *dev)
 	if (ret != 0)
 		return ret;
 
-	grp_ctx = ctx->grp_ctx[grp_id];
-
-	if (!grp_ctx)
-		return 0;
-
+	/* Atomically detach the grp under ctx->lock: capture grp_ctx and
+	 * clear the slot in one critical section so that two concurrent
+	 * destroyers (the VPSS_DESTROY_GROUP ioctl vs. the fd-close
+	 * vpss_release_all_grp() path) cannot both grab the same pointer and
+	 * free it twice (the double-free that BUGs in vfree()). */
 	osal_mutex_lock(&ctx->lock);
+	grp_ctx = ctx->grp_ctx[grp_id];
+	if (!grp_ctx) {
+		osal_mutex_unlock(&ctx->lock);
+		return 0;
+	}
+	ctx->grp_ctx[grp_id] = NULL;
+	ctx->grp_used[grp_id] = false;
+	osal_mutex_unlock(&ctx->lock);
+
 	osal_mutex_lock(&grp_ctx->lock);
 	grp_ctx->is_created = false;
-	base_mod_jobs_exit(&grp_ctx->vb_jobs.ins);
+	osal_mutex_unlock(&grp_ctx->lock);
 
+	osal_workqueue_destroy(&grp_ctx->work);
+
+	osal_mutex_lock(&grp_ctx->lock);
+	base_mod_jobs_exit(&grp_ctx->vb_jobs.ins);
 	for (chn_id = 0; chn_id < grp_ctx->chn_max_num; ++chn_id) {
 		grp_ctx->chn_ctxs[chn_id].rotation = ROTATION_0;
 		grp_ctx->chn_ctxs[chn_id].ldc_attr.enable = false;
@@ -436,26 +472,27 @@ int vpss_destroy_grp(vpss_grp grp_id, struct vpss_drv_dev *dev)
 			grp_ctx->chn_ctxs[chn_id].mesh.paddr = 0;
 			grp_ctx->chn_ctxs[chn_id].mesh.vaddr = 0;
 		}
+		if (grp_ctx->chn_ctxs[chn_id].sbm_ctx.phy_addr[0]) {
+			osal_ion_free(grp_ctx->chn_ctxs[chn_id].sbm_ctx.phy_addr[0]);
+			grp_ctx->chn_ctxs[chn_id].sbm_ctx.phy_addr[0] = 0;
+		}
 	}
 
 	job_num = grp_ctx->online_from_isp ? VPSS_ONLINE_JOB_NUM : 1;
 	job = (struct vpss_job *)grp_ctx->job_buffer;
+
 	for (i = 0; i < job_num; i++) {
 		job[i].data = NULL;
 		osal_spin_lock_destroy(&job[i].lock);
-		osal_workqueue_destroy(&job[i].work);
 	}
-	FIFO_EXIT(&grp_ctx->jobq);
+
+	FIFO_EXIT(&grp_ctx->done_jobq);
+	FIFO_EXIT(&grp_ctx->free_jobq);
+	osal_spin_lock_destroy(&grp_ctx->jobq_lock);
 	osal_kfree(grp_ctx->job_buffer);
 	osal_mutex_unlock(&grp_ctx->lock);
 	osal_mutex_destroy(&grp_ctx->lock);
 	osal_kfree(grp_ctx);
-
-	ctx->grp_ctx[grp_id] = NULL;
-	ctx->grp_used[grp_id] = false;
-	osal_mutex_unlock(&ctx->lock);
-
-	_try_release_sb_buffer(ctx);
 
 	TRACE_VPSS(DBG_INFO, "Grp(%d)\n", grp_id);
 
@@ -540,14 +577,28 @@ int vpss_stop_grp(vpss_grp grp_id, struct vpss_ctx *ctx)
 		release_buffers(grp_ctx);
 	}
 
-	while (!FIFO_EMPTY(&grp_ctx->jobq))
-		FIFO_POP(&grp_ctx->jobq, &job);
+	/* Drop grp_ctx->lock before flushing the frame-done work:
+	 * vpss_handle_frame_done() holds grp_ctx->lock for its whole body, so
+	 * flushing while holding it would deadlock against a work instance
+	 * blocked on the lock. is_started=false is already set, so any run that
+	 * sneaks in after the unlock returns immediately. */
+	osal_mutex_unlock(&grp_ctx->lock);
+
+	osal_workqueue_flush(&grp_ctx->work);
+
+	osal_mutex_lock(&grp_ctx->lock);
+	osal_spin_lock(&grp_ctx->jobq_lock);
+	while (!FIFO_EMPTY(&grp_ctx->free_jobq))
+		FIFO_POP(&grp_ctx->free_jobq, &job);
+	while (!FIFO_EMPTY(&grp_ctx->done_jobq))
+		FIFO_POP(&grp_ctx->done_jobq, &job);
 
 	job = (struct vpss_job *)grp_ctx->job_buffer;
 	for (i = 0; i < job_num; i++) {
-		FIFO_PUSH(&grp_ctx->jobq, job + i);
+		FIFO_PUSH(&grp_ctx->free_jobq, job + i);
 		osal_atomic_set(&job[i].job_state, VPSS_JOB_END);
 	}
+	osal_spin_unlock(&grp_ctx->jobq_lock);
 	osal_atomic_set(&grp_ctx->hdl_state, HANDLER_STATE_STOP);
 	osal_mutex_unlock(&grp_ctx->lock);
 
@@ -1154,13 +1205,13 @@ int vpss_enable_chn(vpss_grp grp_id, vpss_chn chn_id, struct vpss_ctx *ctx)
 		return 0;
 	}
 
-	osal_mutex_lock(&ctx->lock);
+	osal_mutex_lock(&grp_ctx->lock);
 	if (grp_ctx->online_from_isp)
 		base_mod_jobs_init(&grp_ctx->vb_jobs.outs[chn_id], 1, VPSS_ONLINE_JOB_NUM, chn_ctx->chn_attr.depth);
 	else
 		base_mod_jobs_init(&grp_ctx->vb_jobs.outs[chn_id], 1, 1, chn_ctx->chn_attr.depth);
 	chn_ctx->is_enabled = true;
-	osal_mutex_unlock(&ctx->lock);
+	osal_mutex_unlock(&grp_ctx->lock);
 
 	TRACE_VPSS(DBG_INFO, "Grp(%d) Chn(%d)\n", grp_id, chn_id);
 
@@ -1551,7 +1602,7 @@ int vpss_get_chn_frame(vpss_grp grp_id, vpss_chn chn_id, video_frame_info_s *fra
 	}
 	osal_mutex_unlock(&grp_ctx->lock);
 
-	memset(frame_info, 0, sizeof(*frame_info));
+	osal_memset(frame_info, 0, sizeof(*frame_info));
 	ret = base_get_chn_buffer(chn, &grp_ctx->vb_jobs.outs[chn_id], &blk, milli_sec);
 	if (ret != 0 || blk == VB_INVALID_HANDLE) {
 		TRACE_VPSS(DBG_WARN, "Grp(%d) Chn(%d) get chn frame null, milli_sec=%d, ret=%d\n",
@@ -2226,11 +2277,15 @@ int vpss_set_chn_bufwrap_attr(vpss_grp grp_id, vpss_chn chn_id,
 	}
 
 	if (!buf_wrap->enable) {
+
 		osal_mutex_lock(&grp_ctx->lock);
 		chn_ctx->buf_wrap = *buf_wrap;
 		chn_ctx->is_cfg_changed = true;
+		if (chn_ctx->sbm_ctx.phy_addr[0]) {
+			osal_ion_free(chn_ctx->sbm_ctx.phy_addr[0]);
+			chn_ctx->sbm_ctx.phy_addr[0] = 0;
+		}
 		osal_mutex_unlock(&grp_ctx->lock);
-		_try_release_sb_buffer(ctx);
 		if (grp_ctx->online_from_isp)
 			_notify_vi_tile_info(grp_id, chn_ctx->chn_attr.height, false);
 		return 0;
@@ -2280,36 +2335,13 @@ int vpss_set_chn_bufwrap_attr(vpss_grp grp_id, vpss_chn chn_id,
 			COMPRESS_MODE_NONE, chn_ctx->align, &vb_cal_config);
 		wrap_ion_size = vb_cal_config.vb_size;
 
-		if (ctx->sb_phy_addr == 0) {
-			sprintf(ion_name, "VpssGrp%dChn%dWrapBuf", grp_id, chn_id);
-			ret = osal_ion_alloc((unsigned long *)&ion_paddr, (void *)&ion_vaddr, (uint8_t *)ion_name, wrap_ion_size, true);
-			if (!ion_paddr) {
-				TRACE_VPSS(DBG_ERR, "allocate wrap buffer failed\n");
-				osal_mutex_unlock(&grp_ctx->lock);
-				osal_mutex_unlock(&ctx->lock);
-				return ERR_VPSS_NOMEM;
-			}
-			ctx->sb_phy_addr = ion_paddr;
-			ctx->sb_width = chn_ctx->chn_attr.width;
-			ctx->sb_height = chn_ctx->chn_attr.height;
-			ctx->sb_buf_line = buf_wrap->buf_line;
-			ctx->sb_buffer_size = buf_wrap->wrap_buffer_size;
-		} else {
-			if ((ctx->sb_width != chn_ctx->chn_attr.width) ||
-				(ctx->sb_height != chn_ctx->chn_attr.height)) {
-				TRACE_VPSS(DBG_ERR, "The resolution is different for sbm.\n");
-				osal_mutex_unlock(&grp_ctx->lock);
-				osal_mutex_unlock(&ctx->lock);
-				return ERR_VPSS_NOT_PERM;
-			}
-			if ((ctx->sb_buf_line != buf_wrap->buf_line) ||
-				(ctx->sb_buffer_size != buf_wrap->wrap_buffer_size)) {
-				TRACE_VPSS(DBG_ERR, "The config is different for sbm.\n");
-				osal_mutex_unlock(&grp_ctx->lock);
-				osal_mutex_unlock(&ctx->lock);
-				return ERR_VPSS_NOT_PERM;
-			}
-			ion_paddr = ctx->sb_phy_addr;
+		osal_snprintf(ion_name, sizeof(ion_name), "VpssGrp%dChn%dWrapBuf", grp_id, chn_id);
+		ret = osal_ion_alloc((unsigned long *)&ion_paddr, (void *)&ion_vaddr, (uint8_t *)ion_name, wrap_ion_size, true);
+		if (!ion_paddr) {
+			TRACE_VPSS(DBG_ERR, "allocate wrap buffer failed\n");
+			osal_mutex_unlock(&grp_ctx->lock);
+			osal_mutex_unlock(&ctx->lock);
+			return ERR_VPSS_NOMEM;
 		}
 
 		mem_base = ion_paddr;
@@ -2320,17 +2352,17 @@ int vpss_set_chn_bufwrap_attr(vpss_grp grp_id, vpss_chn chn_id,
 		}
 		chn_ctx->sbm_ctx.sb_mode = SB_FREE_RUN;
 
+		_check_sbm_frm(ctx);
+		_notify_vc_sb_mode(grp_id, chn_id, grp_ctx->online_from_isp, chn_ctx);
+		if (grp_ctx->online_from_isp)
+			_notify_vi_tile_info(grp_id, chn_ctx->chn_attr.height, true);
+
 		TRACE_VPSS(DBG_DEBUG, "Grp(%d) Chn(%d) WrapBuf Size(0x%x) Addr(0x%llx)\n",
 				grp_id, chn_id, wrap_ion_size, (unsigned long long)ion_paddr);
 	}
 	osal_mutex_unlock(&grp_ctx->lock);
 	osal_mutex_unlock(&ctx->lock);
 
-	if (buf_wrap->enable) {
-		if (grp_ctx->online_from_isp)
-			_notify_vi_tile_info(grp_id, chn_ctx->chn_attr.height, true);
-		_notify_vc_sb_mode(grp_id, chn_id, grp_ctx->online_from_isp, chn_ctx);
-	}
 	return 0;
 }
 

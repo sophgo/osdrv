@@ -1794,7 +1794,7 @@ int _cif_enable_snsr_clk(struct cif_dev *cdev, uint32_t devno, uint8_t on)
 		if (on) {
 			if (!cdev->clk_cam[0].is_on) {
 				TRACE_CIF(DBG_INFO, "start set snsr_mclk[0]\n");
-				
+
 				clk_div = osal_io_read((unsigned long)cdev->mclk_gen_base + CIF_MCLK_GROUP0_PLL);
 				write_value_range(&clk_div, 16, 21, cam_pll_setting[snsr_mclk[0]].div_val);
 				write_value_range(&clk_div, 8, 9, cam_pll_setting[snsr_mclk[0]].src_sel);
@@ -1912,8 +1912,7 @@ int cif_bt_fmt_out(struct cif_dev *dev, struct bt_fmt_out_s *fmt_out)
 	return 0;
 }
 
-#ifdef CONFIG_PROC_FS
-static void cif_show_dev_attr(struct combo_dev_attr_s *attr)
+static void cif_show_dev_attr(void *seqfile, struct combo_dev_attr_s *attr)
 {
 	int i;
 	char buf[32] = {0};
@@ -1921,11 +1920,11 @@ static void cif_show_dev_attr(struct combo_dev_attr_s *attr)
 	char *ptr;
 	struct mipi_dev_attr_s *mipi;
 
-	osal_printf("%8s%10s%10s%10s%10s%12s%16s\n",
+	osal_seq_printf(seqfile, "%8s%10s%10s%10s%10s%12s%16s\n",
 		"Devno", "WorkMode", "DataType", "WDRMode",
 		"SyncMode", "DataEndian", "SyncCodeEndian");
 
-	osal_printf("%8d%10s", attr->devno,
+	osal_seq_printf(seqfile, "%8d%10s", attr->devno,
 		_to_string_input_mode(attr->input_mode));
 
 	switch (attr->input_mode) {
@@ -1933,12 +1932,12 @@ static void cif_show_dev_attr(struct combo_dev_attr_s *attr)
 		mipi = &attr->mipi_attr;
 		ptr = buf;
 
-		osal_printf("%10s%10s%10s%12s%16s\n",
+		osal_seq_printf(seqfile, "%10s%10s%10s%12s%16s\n",
 			_to_string_raw_data_type(mipi->raw_data_type),
 			_to_string_mipi_wdr_mode(mipi->wdr_mode),
 			"N/A", "N/A", "N/A");
 
-		osal_printf("%17s%28s\n", "LinkId", "PN Swap");
+		osal_seq_printf(seqfile, "%17s%28s\n", "LinkId", "PN Swap");
 		for (i = 0; i < CIF_LANE_NUM; i++) {
 			osal_snprintf(ptr, sizeof(buf) - (ptr - buf), "%2d,", mipi->lane_id[i]);
 			ptr += 3;
@@ -1950,7 +1949,7 @@ static void cif_show_dev_attr(struct combo_dev_attr_s *attr)
 			ptr += 3;
 		}
 		*(ptr - 1) = '\0';
-		osal_printf("%15s%30s\n", buf, buf2);
+		osal_seq_printf(seqfile, "%15s%30s\n", buf, buf2);
 
 	}
 	break;
@@ -1959,14 +1958,14 @@ static void cif_show_dev_attr(struct combo_dev_attr_s *attr)
 		struct lvds_dev_attr_s *lvds = &attr->lvds_attr;
 		char *ptr = buf;
 
-		osal_printf("%10s%10s%10s%12s%16s\n",
+		osal_seq_printf(seqfile, "%10s%10s%10s%12s%16s\n",
 			_to_string_raw_data_type(lvds->raw_data_type),
 			_to_string_wdr_mode(lvds->wdr_mode),
 			_to_string_lvds_sync_mode(lvds->sync_mode),
 			_to_string_bit_endian(lvds->data_endian),
 			_to_string_bit_endian(lvds->sync_code_endian));
 
-		osal_printf("%17s%28s\n", "LinkId", "PN Swap");
+		osal_seq_printf(seqfile, "%17s%28s\n", "LinkId", "PN Swap");
 		for (i = 0; i < CIF_LANE_NUM; i++) {
 			osal_snprintf(ptr, sizeof(buf) - (ptr - buf), "%2d,", lvds->lane_id[i]);
 			ptr += 3;
@@ -1978,12 +1977,12 @@ static void cif_show_dev_attr(struct combo_dev_attr_s *attr)
 			ptr += 3;
 		}
 		*(ptr - 1) = '\0';
-		osal_printf("%15s%30s\n", buf, buf2);
+		osal_seq_printf(seqfile, "%15s%30s\n", buf, buf2);
 	}
 	break;
 	case INPUT_MODE_CMOS:
 	case INPUT_MODE_BT1120:
-		osal_printf("%10s%10s%15s%10s%12s%16s\n",
+		osal_seq_printf(seqfile, "%10s%10s%15s%10s%12s%16s\n",
 			"N/A", "N/A", "N/A", "N/A", "N/A", "N/A");
 		break;
 	default:
@@ -1991,28 +1990,28 @@ static void cif_show_dev_attr(struct combo_dev_attr_s *attr)
 	}
 }
 
-static void cif_show_mipi_sts(struct link *link)
+static void cif_show_mipi_sts(void *seqfile, struct link *link)
 {
 	struct csi_status *sts = &link->sts_csi;
 
-	osal_printf("%6s%7s%7s%7s%6s%9s%9s\n",
+	osal_seq_printf(seqfile, "%6s%7s%7s%7s%6s%9s%9s\n",
 		   "Devno", "EccErr", "CrcErr", "HdrErr", "WcErr", "fifofull", "decode");
-	osal_printf("%6d%7d%7d%7d%6d%9d%9s\n",
+	osal_seq_printf(seqfile, "%6d%7d%7d%7d%6d%9d%9s\n",
 		   link->attr.devno,
 		   sts->errcnt_ecc, sts->errcnt_crc, sts->errcnt_hdr,
 		   sts->errcnt_wc, sts->fifo_full,
 		   _to_string_csi_decode(cif_get_csi_decode_fmt(&link->cif_ctx)));
 }
 
-static void cif_show_phy_sts(struct link *link)
+static void cif_show_phy_sts(void *seqfile, struct link *link)
 {
 	union mipi_phy_state state;
 
 	cif_get_csi_phy_state(&link->cif_ctx, &state);
 
-	osal_printf("%11s%9s%9s%9s%9s%9s%9s\n",
+	osal_seq_printf(seqfile, "%11s%9s%9s%9s%9s%9s%9s\n",
 		   "Physical:", "D0", "D1", "D2", "D3", "D4", "D5");
-	osal_printf("%11s%9x%9x%9x%9x%9x%9x\n",
+	osal_seq_printf(seqfile, "%11s%9x%9x%9x%9x%9x%9x\n",
 		   " ",
 		   cif_get_lane_data(&link->cif_ctx, CIF_PHY_LANE_0),
 		   cif_get_lane_data(&link->cif_ctx, CIF_PHY_LANE_1),
@@ -2021,9 +2020,9 @@ static void cif_show_phy_sts(struct link *link)
 		   cif_get_lane_data(&link->cif_ctx, CIF_PHY_LANE_4),
 		   cif_get_lane_data(&link->cif_ctx, CIF_PHY_LANE_5));
 
-	osal_printf("%11s%9s%9s%9s%9s%9s%9s%9s%9s%9s\n",
+	osal_seq_printf(seqfile, "%11s%9s%9s%9s%9s%9s%9s%9s%9s%9s\n",
 		   "Digital:", "D0", "D1", "D2", "D3", "CK_HS", "CK_ULPS", "CK_STOP", "CK_ERR", "Deskew");
-	osal_printf("%11s%9s%9s%9s%9s%9d%9d%9d%9d%9s\n",
+	osal_seq_printf(seqfile, "%11s%9s%9s%9s%9s%9d%9d%9d%9d%9s\n",
 		   " ",
 		   _to_string_dlane_state(state.bits.d0_datahs_state),
 		   _to_string_dlane_state(state.bits.d1_datahs_state),
@@ -2046,15 +2045,13 @@ int proc_cif_show(osal_proc_entry *entry)
 	osal_seq_printf(seqfile, "\n------------Combo DEV ATTR--------------\n");
 	for (i = 0; i < MAX_LINK_NUM; i++)
 		if (dev->link[i].is_on)
-			cif_show_dev_attr(&dev->link[i].attr);
+			cif_show_dev_attr(seqfile, &dev->link[i].attr);
 
 	osal_seq_printf(seqfile, "\n------------MIPI info-------------------\n");
 	for (i = 0; i < MAX_LINK_NUM; i++)
 		if (dev->link[i].is_on) {
-			cif_show_mipi_sts(&dev->link[i]);
-			cif_show_phy_sts(&dev->link[i]);
+			cif_show_mipi_sts(seqfile, &dev->link[i]);
+			cif_show_phy_sts(seqfile, &dev->link[i]);
 		}
 	return 0;
 }
-
-#endif

@@ -214,21 +214,6 @@ static void push_cmdq_job_to_device(struct vpss_drv_dev *drv_dev, struct vpss_jo
 
 /* ---- internal scheduling helpers ---- */
 
-static int job_check_hw_ready(struct vpss_device *device)
-{
-	int i, state;
-
-	for (i = 0; i < device->core_num; i++) {
-		state = osal_atomic_read(&device->core_list[i]->state);
-		if (state != VPSS_IDLE) {
-			TRACE_VPSS(DBG_DEBUG, "dev(%d) core(%d) state(%d) not IDLE.\n",
-				   device->id, i, state);
-			return -1;
-		}
-	}
-	return 0;
-}
-
 static void device_start(struct vpss_device *device)
 {
     int i;
@@ -244,19 +229,17 @@ static int job_try_schedule(struct vpss_job *job, struct vpss_device *device)
 {
 	unsigned long flags;
 	unsigned int chn_en_mask = 0;
-	int i, last_index, ret;
+	int i, last_index;
 	struct vpss_hw_cfg *cfg = &job->cfg;
 	struct vpss_core *core;
 
-	osal_spin_lock_irqsave(&device->lock, &flags);
-
-	/* 1. check HW ready: all cores must be IDLE */
-	ret = job_check_hw_ready(device);
-	if (ret) {
+	/* 1. check HW ready: device must be IDLE */
+	if (osal_atomic_read(&device->state) != VPSS_DEVICE_IDLE) {
 		TRACE_VPSS(DBG_DEBUG, "dev(%d) not ready, skip schedule.\n", device->id);
-		osal_spin_unlock_irqrestore(&device->lock, &flags);
 		return -1;
 	}
+
+	osal_spin_lock_irqsave(&device->lock, &flags);
 
 	/* cmdq-marked job (delegated draw rect): vpss2 packs and kicks cmdq */
 	if (job->cmdq_en) {
@@ -400,6 +383,9 @@ static void vpss_device_job_finish(unsigned long data)
 	struct vpss_job *job;
 	unsigned long flags;
 
+	if (osal_atomic_read(&device->state) != VPSS_DEVICE_HALF)
+		return;
+
 	job = device->job;
 	if (!job) {
 		TRACE_VPSS(DBG_INFO, "dev(%d) job canceled.\n", device->id);
@@ -461,8 +447,10 @@ static void vpss_device_job_finish(unsigned long data)
 	osal_gettimeofday(&device->ts_end);
 	osal_spin_unlock_irqrestore(&device->lock, &flags);
 
-	if (sbm_wait_vc_done && device->is_sbm && !device->vc_sbm_done)
+	if (sbm_wait_vc_done && device->is_sbm && !device->vc_sbm_done) {
+		osal_atomic_set(&device->state, VPSS_DEVICE_RUNNING);
 		return;
+	}
 
 	/* job complete */
 	job_finish_complete(device, job);
@@ -474,21 +462,26 @@ static void vpss_device_job_finish(unsigned long data)
 void vpss_device_isr_notify(struct vpss_device *device)
 {
 	int i;
+	unsigned long flags;
 
-	if (osal_atomic_read(&device->state) == VPSS_DEVICE_IDLE)
-		return;
-
+	osal_spin_lock_irqsave(&device->lock, &flags);
 	/* check if all cores in device have reached VPSS_END */
 	for (i = 0; i < device->core_num; i++) {
-		if (osal_atomic_read(&device->core_list[i]->state) != VPSS_END)
+		if (osal_atomic_read(&device->core_list[i]->state) != VPSS_END) {
+			osal_spin_unlock_irqrestore(&device->lock, &flags);
 			return;	/* still running, wait for next ISR */
+		}
 	}
+	osal_spin_unlock_irqrestore(&device->lock, &flags);
 
-	/* all cores END → proceed to job finish */
-	if (vpss_tasklet_en) {
-		osal_tasklet_schedule(&device->tasklet);
-	} else {
-		vpss_device_job_finish((unsigned long)device);
+	if (osal_atomic_cmpxchg(&device->state, VPSS_DEVICE_RUNNING, VPSS_DEVICE_HALF)
+			== VPSS_DEVICE_RUNNING) {
+		/* all cores END → proceed to job finish */
+		if (vpss_tasklet_en) {
+			osal_tasklet_schedule(&device->tasklet);
+		} else {
+			vpss_device_job_finish((unsigned long)device);
+		}
 	}
 }
 
@@ -507,6 +500,7 @@ int vpss_device_init(struct vpss_device *device, u8 id,
 	device->is_online = false;
 	device->is_tile = false;
 	device->is_sbm = false;
+	device->is_suspend = false;
 	device->frame_done_cmdq = false;
 	device->isp_triggered = false;
 	device->job = NULL;
@@ -698,11 +692,6 @@ int vpss_device_online_run(struct vpss_device *device, struct vpss_online_cb_inf
 
 	osal_spin_lock_irqsave(&device->sched_lock, &flags);
 
-	if (device->is_suspend) {
-		TRACE_VPSS(DBG_NOTICE, "dev(%d) suspend.\n", device->id);
-		goto err0;
-	}
-
 	/* tile next: device is mid-tile and waiting for ISP retrigger */
 	if (device->is_tile &&
 	    osal_atomic_read(&device->state) == VPSS_DEVICE_END) {
@@ -717,6 +706,10 @@ int vpss_device_online_run(struct vpss_device *device, struct vpss_online_cb_inf
 		/* start hardware */
         device_start(device);
 		return 0;
+	}
+
+	if (device->is_suspend) {
+		goto err0;
 	}
 
 	/* new job: device must be IDLE */
@@ -780,20 +773,18 @@ err0:
 int vpss_device_remove_job(struct vpss_device *device, struct vpss_job *job)
 {
 	int count = 40;
-	unsigned long flags, flags_job, flags_dev;
+	unsigned long flags, flags_dev;
 	struct vpss_job *job_item;
 	enum vpss_job_state job_state;
 
 	if (!device || !job)
 		return OSAL_EINVAL;
 
-	osal_spin_lock_irqsave(&job->lock, &flags_job);
 	job_state = osal_atomic_read(&job->job_state);
 
 	/* if job is currently running, wait for HW completion with timeout */
 	if ((job_state == VPSS_JOB_WORKING) || (job_state == VPSS_JOB_HALF)) {
 		osal_atomic_set(&job->job_state, VPSS_JOB_INVALID);
-		osal_spin_unlock_irqrestore(&job->lock, &flags_job);
 
 		while (--count > 0) {
 			if (osal_atomic_read(&job->job_state) == VPSS_JOB_END)
@@ -813,10 +804,9 @@ int vpss_device_remove_job(struct vpss_device *device, struct vpss_job *job)
 			osal_atomic_set(&device->state, VPSS_DEVICE_IDLE);
 			osal_spin_unlock_irqrestore(&device->lock, &flags_dev);
 		}
-	} if (job_state == VPSS_JOB_WAIT) {
+	} else if (job_state == VPSS_JOB_WAIT) {
 		struct osal_list_head *job_queue;
 
-		osal_spin_unlock_irqrestore(&job->lock, &flags_job);
 		job_queue = device->is_online ? &device->job_online_queue :
 			&device->job_wait_queue;
 
@@ -828,10 +818,7 @@ int vpss_device_remove_job(struct vpss_device *device, struct vpss_job *job)
 			}
 		}
 		osal_spin_unlock_irqrestore(&device->sched_lock, &flags);
-	} else {
-		osal_spin_unlock_irqrestore(&job->lock, &flags_job);
 	}
-
 	return 0;
 }
 

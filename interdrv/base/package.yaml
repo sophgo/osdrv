@@ -79,22 +79,18 @@ license: Copyright (C) Cvitek Co., Ltd. 2019-2020. All rights reserved.    # <�
 build_config:
   internal_include:
   - driver
-  - platform/alios/proc
   - ../include/common/uapi
   - ../include/common/kapi
+  - ../include/common/comm
   - ../include/chip/cv190x/uapi
   - ../include/chip/cv190x/kapi
 
   include:
-  - platform/alios
 
 # source_file:                             # <可选项> 指定参与编译的源代码文件，支持通配符，采用相对路径
 #   - src/*.c                              # 例：组件 src 目录下所有的扩展名为 c 的源代码文件
 source_file:
   - driver/*.c
-  - platform/alios/*.c
-  - platform/alios/proc/sys_proc.c ? <CONFIG_SYS_SUPPORT_PROC>
-  - platform/alios/proc/vb_proc.c ? <CONFIG_VB_SUPPORT_PROC>
 
 ## 第五部分：配置信息
 # def_config:                              # 组件的可配置项
@@ -109,9 +105,8 @@ def_config:
 #     source:                              # 安装源列表
 #      - src/*.h                           # 支持通配符，相对路径
 install:
-  - dest: "include/"
+  - dest:
     source:
-    - "platform/alios/driver_base.h"
 
 ## 第七部分：导出部分
 # export:

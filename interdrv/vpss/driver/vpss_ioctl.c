@@ -5,49 +5,11 @@
 #include "vpss_rgn_ctrl.h"
 #include "vpss_uapi.h"
 #include "comm_errno.h"
-#include "base_cb.h"
-#include "venc_cb.h"
 #include "comm_math.h"
 
 static inline struct vpss_drv_dev *_get_drv_dev(void *private_data)
 {
 	return private_data;
-}
-
-/*
- * VPSS only needs to wait for VENC routes that own online SBM state. Frame
- * routes submit ordinary buffers and do not create an upstream lifetime
- * dependency. Keep stop_vpss clear: this ioctl is already in the VPSS stop
- * path and a nested stop would deadlock on the group lock.
- */
-static int vpss_drain_venc_before_stop(vpss_grp grp_id, vpss_chn chn_id)
-{
-	struct venc_pipeline_stop_info info = {
-		.vpss_grp = grp_id,
-		.vpss_chn = chn_id,
-		.stop_vpss = 0,
-	};
-	struct base_exe_m_cb exe_cb = {
-		.callee = E_MODULE_VCODEC,
-		.caller = E_MODULE_VPSS,
-		.cmd_id = VENC_CB_PIPELINE_STOP,
-		.data = &info,
-	};
-	int ret;
-
-	TRACE_VPSS(DBG_INFO, "reverse VENC drain enter grp(%d) chn(%d)\n",
-		grp_id, chn_id);
-	ret = base_exe_module_cb(&exe_cb);
-
-	if (ret != 0)
-		TRACE_VPSS(DBG_ERR,
-			"SBM pipeline drain unavailable, keep VPSS grp(%d) chn(%d) ret(%d)\n",
-			grp_id, chn_id, ret);
-	else
-		TRACE_VPSS(DBG_INFO, "reverse VENC SBM drain done grp(%d) chn(%d)\n",
-			grp_id, chn_id);
-
-	return ret;
 }
 
 static int vpss_ctrl_set_mode(unsigned int cmd, void *arg, void *private_data)
@@ -122,14 +84,10 @@ static int vpss_ctrl_create_group(unsigned int cmd, void *arg, void *private_dat
 static int vpss_ctrl_destroy_group(unsigned int cmd, void *arg, void *private_data)
 {
 	vpss_grp grp_id;
-	int ret;
 
 	CHECK_IOCTL_CMD(cmd, vpss_grp);
 	if (osal_copy_from_user(&grp_id, arg, sizeof(grp_id)))
 		return OSAL_EINVAL;
-	ret = vpss_drain_venc_before_stop(grp_id, VENC_PIPELINE_STOP_ALL_CHN);
-	if (ret)
-		return ret;
 	return vpss_destroy_grp(grp_id, _get_drv_dev(private_data));
 }
 
@@ -146,14 +104,10 @@ static int vpss_ctrl_start_group(unsigned int cmd, void *arg, void *private_data
 static int vpss_ctrl_stop_group(unsigned int cmd, void *arg, void *private_data)
 {
 	vpss_grp grp_id;
-	int ret;
 
 	CHECK_IOCTL_CMD(cmd, vpss_grp);
 	if (osal_copy_from_user(&grp_id, arg, sizeof(grp_id)))
 		return OSAL_EINVAL;
-	ret = vpss_drain_venc_before_stop(grp_id, VENC_PIPELINE_STOP_ALL_CHN);
-	if (ret)
-		return ret;
 	return vpss_stop_grp(grp_id, &_get_drv_dev(private_data)->ctx);
 }
 
@@ -312,14 +266,10 @@ static int vpss_ctrl_enable_chn(unsigned int cmd, void *arg, void *private_data)
 static int vpss_ctrl_disable_chn(unsigned int cmd, void *arg, void *private_data)
 {
 	struct vpss_en_chn_cfg cfg;
-	int ret;
 
 	CHECK_IOCTL_CMD(cmd, struct vpss_en_chn_cfg);
 	if (osal_copy_from_user(&cfg, arg, sizeof(cfg)))
 		return OSAL_EINVAL;
-	ret = vpss_drain_venc_before_stop(cfg.vpss_grp, cfg.vpss_chn);
-	if (ret)
-		return ret;
 	return vpss_disable_chn(cfg.vpss_grp, cfg.vpss_chn, &_get_drv_dev(private_data)->ctx);
 }
 

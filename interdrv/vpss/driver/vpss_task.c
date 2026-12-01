@@ -20,7 +20,7 @@ static int _mesh_gdc_do_op_cb(enum gdc_usage usage, const void *usage_param,
 
 	TRACE_VPSS(DBG_DEBUG, "push jobs(%d) for gdc\n", usage);
 
-	memset(&cfg, 0, sizeof(cfg));
+	osal_memset(&cfg, 0, sizeof(cfg));
 	cfg.usage = usage;
 	cfg.usage_param = usage_param;
 	cfg.vb_in = vb_in;
@@ -212,14 +212,31 @@ static int vpss_sb_qbuf(vpss_chn chn_id, struct vpss_chn_ctx *chn_ctx, struct vp
 	return 0;
 }
 
-/* Roll back base_mod_jobs_enque_work(): workq -> waitq */
+/* Roll back base_mod_jobs_enque_work(): workq -> waitq.
+ * Plain move only: the reference taken when the buffer entered the queue
+ * stays with the queue. Going through vb_qbuf would take an extra
+ * reference that nothing releases (leak per retry). */
 static void vpss_rollback_enque_work(mmf_chn_s chn, struct vb_jobs_t *jobs)
 {
 	vb_blk blk;
+	struct vb_s *vb;
 
 	blk = base_mod_jobs_workq_pop(jobs);
-	if (blk != VB_INVALID_HANDLE)
-		vb_qbuf(chn, CHN_TYPE_IN, jobs, blk);
+	if (blk == VB_INVALID_HANDLE)
+		return;
+	vb = (struct vb_s *)(uintptr_t)blk;
+
+	osal_mutex_lock(&jobs->lock);
+	if (FIFO_FULL(&jobs->waitq)) {
+		/* no room to put it back: drop the queue's reference */
+		osal_mutex_unlock(&jobs->lock);
+		TRACE_VPSS(DBG_ERR, "mod(%d) dev(%d) chn(%d) waitq full, drop blk(%#llx).\n",
+			   chn.mod_id, chn.dev_id, chn.chn_id, vb->phy_addr);
+		vb_release_block(blk);
+		return;
+	}
+	FIFO_PUSH(&jobs->waitq, vb);
+	osal_mutex_unlock(&jobs->lock);
 }
 
 static int vpss_online_qbuf(mmf_chn_s chn, void *data)
@@ -361,7 +378,7 @@ ERR_FILL_BUF:
 		if (user_out_mask & BIT(chn_id)) {
 			chn.chn_id = chn_id;
 			vpss_rollback_enque_work(chn, &grp_ctx->vb_jobs.outs[chn_id]);
-		} else if (!online_from_isp) {
+		} else if (!online_from_isp && grp_ctx->chn_ctxs[chn_id].is_enabled) {
 			chn.chn_id = chn_id;
 			while (!base_mod_jobs_workq_empty(&grp_ctx->vb_jobs.outs[chn_id])) {
 				if (vb_dqbuf(chn, &grp_ctx->vb_jobs.outs[chn_id], &b) != 0)
@@ -371,9 +388,15 @@ ERR_FILL_BUF:
 			}
 		}
 	}
-	if (buf_in) {
+	/* the input frame was never armed to hw; drop it instead of leaving it
+	 * in the depth-1 ins waitq, where it would block all later VI frames */
+	if (!online_from_isp) {
 		chn.chn_id = 0;
-		vpss_rollback_enque_work(chn, &grp_ctx->vb_jobs.ins);
+		if (buf_in)
+			vpss_rollback_enque_work(chn, &grp_ctx->vb_jobs.ins);
+		b = base_mod_jobs_waitq_pop(&grp_ctx->vb_jobs.ins);
+		if (b != VB_INVALID_HANDLE)
+			vb_release_block(b);
 	}
 
 	return ret;
@@ -537,7 +560,7 @@ static unsigned char _is_frame_crop_changed(vpss_grp grp_id, struct vpss_grp_ctx
 	}
 
 	//dis case
-	if (memcmp(&vb_in->buf.frame_crop, &grp_ctx->frame_crop, sizeof(vb_in->buf.frame_crop))) {
+	if (osal_memncmp(&vb_in->buf.frame_crop, &grp_ctx->frame_crop, sizeof(vb_in->buf.frame_crop))) {
 		unsigned char chk_width_even = IS_FMT_YUV420(grp_ctx->grp_attr.pixel_format) ||
 				      IS_FMT_YUV422(grp_ctx->grp_attr.pixel_format);
 		unsigned char chk_height_even = IS_FMT_YUV420(grp_ctx->grp_attr.pixel_format);
@@ -1419,11 +1442,15 @@ int vpss_online_prepare(int working_grp, struct vpss_ctx *ctx)
 	}
 
 	for (i = 0; i < VPSS_ONLINE_JOB_NUM; i++) {
-		if (FIFO_EMPTY(&grp_ctx->jobq)) {
-			TRACE_VPSS(DBG_ERR, "vpss(%d) jobq empty.\n", working_grp);
+		osal_spin_lock(&grp_ctx->jobq_lock);
+		if (FIFO_EMPTY(&grp_ctx->free_jobq)) {
+			osal_spin_unlock(&grp_ctx->jobq_lock);
+			TRACE_VPSS(DBG_ERR, "vpss(%d) free_jobq empty.\n", working_grp);
 			goto err;
 		}
-		FIFO_POP(&grp_ctx->jobq, &past_job[i]);
+		FIFO_POP(&grp_ctx->free_jobq, &past_job[i]);
+		osal_spin_unlock(&grp_ctx->jobq_lock);
+
 		osal_memcpy(&past_job[i]->cfg, &grp_ctx->hw_cfg, sizeof(grp_ctx->hw_cfg));
 		past_job[i]->cmdq_en = 0;
 
@@ -1446,9 +1473,11 @@ int vpss_online_prepare(int working_grp, struct vpss_ctx *ctx)
 
 err:
 	release_buffers(grp_ctx);
+	osal_spin_lock(&grp_ctx->jobq_lock);
 	for (i = 0; i < VPSS_ONLINE_JOB_NUM; i++)
 		if (past_job[i])
-			FIFO_PUSH(&grp_ctx->jobq, past_job[i]);
+			FIFO_PUSH(&grp_ctx->free_jobq, past_job[i]);
+	osal_spin_unlock(&grp_ctx->jobq_lock);
 	osal_mutex_unlock(&grp_ctx->lock);
 
 	return -1;
@@ -1507,7 +1536,6 @@ void vpss_handle_online_frame_done(struct vpss_job *job)
 
 	TRACE_VPSS(DBG_INFO, "grp(%d) eof\n", working_grp);
 
-	osal_mutex_lock(&grp_ctx->lock);
 	grp_ctx->grp_work_status.recv_cnt++;
 	grp_ctx->grp_work_status.frc_recv_cnt++;
 	osal_gettimeofday(&time);
@@ -1567,8 +1595,6 @@ void vpss_handle_online_frame_done(struct vpss_job *job)
 		release_buffers(grp_ctx);
 	}
 	vpss_device_push_online_job(grp_ctx->device_ptr, job);
-
-	osal_mutex_unlock(&grp_ctx->lock);
 }
 
 
@@ -1584,8 +1610,6 @@ static void vpss_handle_offline_frame_done(struct vpss_job *job)
 	osal_timeval time;
 
 	TRACE_VPSS(DBG_INFO, "grp(%d) eof\n", working_grp);
-
-	osal_mutex_lock(&grp_ctx->lock);
 
 	//Todo: osal_spin_lock, vpss destroy?
 	vb_dqbuf(chn, &grp_ctx->vb_jobs.ins, &blk);
@@ -1633,20 +1657,17 @@ static void vpss_handle_offline_frame_done(struct vpss_job *job)
 
 	// Update vpss grp proc info
 	_update_vpss_grp_proc(duration, job->info.hw_duration, &grp_ctx->grp_work_status);
-	FIFO_PUSH(&grp_ctx->jobq, job);
+	osal_spin_lock(&grp_ctx->jobq_lock);
+	FIFO_PUSH(&grp_ctx->free_jobq, job);
+	osal_spin_unlock(&grp_ctx->jobq_lock);
 	osal_atomic_set(&grp_ctx->hdl_state, HANDLER_STATE_STOP);
-	osal_mutex_unlock(&grp_ctx->lock);
 }
 
 void vpss_handle_frame_done(osal_workqueue *work)
 {
-	struct vpss_job *job = osal_container_of(work, struct vpss_job, work);
-	struct vpss_grp_ctx *grp_ctx = (struct vpss_grp_ctx *)job->data;
-
-	if (!grp_ctx) {
-		TRACE_VPSS(DBG_NOTICE, "Grp(%d) isn't created yet.\n", job->grp_id);
-		return;
-	}
+	struct vpss_grp_ctx *grp_ctx =
+		osal_container_of(work, struct vpss_grp_ctx, work);
+	struct vpss_job *job;
 
 	osal_mutex_lock(&grp_ctx->lock);
 	if (!grp_ctx->is_created) {
@@ -1654,24 +1675,48 @@ void vpss_handle_frame_done(osal_workqueue *work)
 		osal_mutex_unlock(&grp_ctx->lock);
 		return;
 	}
+
 	if (!grp_ctx->is_started) {
 		TRACE_VPSS(DBG_NOTICE, "Grp(%d) isn't start yet.\n", grp_ctx->grp_id);
 		osal_mutex_unlock(&grp_ctx->lock);
 		return;
 	}
-	osal_mutex_unlock(&grp_ctx->lock);
 
-	if (grp_ctx->online_from_isp) {
-		vpss_handle_online_frame_done(job);
-	} else {
-		vpss_handle_offline_frame_done(job);
-		vpss_notify_wkup_evt((struct vpss_handler_ctx *)grp_ctx->hdl_ctx_ptr);
+	/* drain every job the HW finished since the last run; the per-mode
+	 * frame-done handlers take grp_ctx->lock themselves */
+	while (1) {
+		osal_spin_lock(&grp_ctx->jobq_lock);
+		if (FIFO_EMPTY(&grp_ctx->done_jobq)) {
+			osal_spin_unlock(&grp_ctx->jobq_lock);
+			break;
+		}
+		FIFO_POP(&grp_ctx->done_jobq, &job);
+		osal_spin_unlock(&grp_ctx->jobq_lock);
+
+		if (grp_ctx->online_from_isp) {
+			vpss_handle_online_frame_done(job);
+		} else {
+			vpss_handle_offline_frame_done(job);
+			vpss_notify_wkup_evt((struct vpss_handler_ctx *)grp_ctx->hdl_ctx_ptr);
+		}
 	}
+
+	osal_mutex_unlock(&grp_ctx->lock);
 }
 
 void vpss_wkup_frame_done_handle(struct vpss_job *job)
 {
-	osal_workqueue_schedule_highpri(&job->work);
+	struct vpss_grp_ctx *grp_ctx = (struct vpss_grp_ctx *)job->data;
+	unsigned long flags;
+
+	if (!grp_ctx)
+		return;
+
+	osal_spin_lock_irqsave(&grp_ctx->jobq_lock, &flags);
+	FIFO_PUSH(&grp_ctx->done_jobq, job);
+	osal_spin_unlock_irqrestore(&grp_ctx->jobq_lock, &flags);
+
+	osal_workqueue_schedule_highpri(&grp_ctx->work);
 }
 
 /**
@@ -1688,11 +1733,6 @@ static int vpss_try_schedule(int working_grp, struct vpss_ctx *ctx)
 	osal_mutex_lock(&grp_ctx->lock);
 	if (!grp_ctx->is_started)
 		goto vpss_next_job;
-
-	if (FIFO_EMPTY(&grp_ctx->jobq)) {
-		TRACE_VPSS(DBG_ERR, "vpss(%d) jobq empty.\n", working_grp);
-		goto vpss_next_job;
-	}
 
 	// sc's mask
 	working_mask = get_work_mask(grp_ctx);
@@ -1711,14 +1751,23 @@ static int vpss_try_schedule(int working_grp, struct vpss_ctx *ctx)
 		grp_ctx->grp_work_status.start_fail_cnt++;
 		goto vpss_next_job;
 	}
-	FIFO_POP(&grp_ctx->jobq, &job);
+	osal_spin_lock(&grp_ctx->jobq_lock);
+	if (FIFO_EMPTY(&grp_ctx->free_jobq)) {
+		osal_spin_unlock(&grp_ctx->jobq_lock);
+		TRACE_VPSS(DBG_ERR, "vpss(%d) free_jobq empty.\n", working_grp);
+		goto vpss_next_job;
+	}
+	FIFO_POP(&grp_ctx->free_jobq, &job);
+	osal_spin_unlock(&grp_ctx->jobq_lock);
 	osal_memcpy(&job->cfg, &grp_ctx->hw_cfg, sizeof(grp_ctx->hw_cfg));
 	job->cmdq_en = 0;
 
 	if (fill_buffers(grp_ctx, job) != 0) {
 		TRACE_VPSS(DBG_ERR, "grp(%d) fill buffer NG.\n", working_grp);
 		grp_ctx->grp_work_status.start_fail_cnt++;
-		FIFO_PUSH(&grp_ctx->jobq, job);
+		osal_spin_lock(&grp_ctx->jobq_lock);
+		FIFO_PUSH(&grp_ctx->free_jobq, job);
+		osal_spin_unlock(&grp_ctx->jobq_lock);
 		goto vpss_next_job;
 	}
 
@@ -1728,7 +1777,9 @@ static int vpss_try_schedule(int working_grp, struct vpss_ctx *ctx)
 
 	if (vpss_device_push_job(grp_ctx->device_ptr, job)) {
 		osal_atomic_set(&grp_ctx->hdl_state, HANDLER_STATE_STOP);
-		FIFO_PUSH(&grp_ctx->jobq, job);
+		osal_spin_lock(&grp_ctx->jobq_lock);
+		FIFO_PUSH(&grp_ctx->free_jobq, job);
+		osal_spin_unlock(&grp_ctx->jobq_lock);
 		release_buffers(grp_ctx);
 		return -1;
 	}

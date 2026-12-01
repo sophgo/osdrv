@@ -1,3 +1,4 @@
+#include "osal.h"
 #include "osal_types.h"
 
 #include "comm_video.h"

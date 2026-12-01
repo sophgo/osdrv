@@ -1,0 +1,36 @@
+# Dual build system: RT-Thread provides the `building` helper module;
+# AliOS (yoctools) does not. On AliOS the component is built from
+# package.yaml (source_file / build_config) via defconfig.library_yaml().
+try:
+    from building import *
+except ImportError:
+    Import('defconfig')
+    defconfig.library_yaml()
+else:
+
+    cwd = GetCurrentDir()
+    chip = 'cv184x' if GetDepend('SOC_SERIES_CV184X') else 'cv190x'
+
+    src  = Glob(cwd + '/driver/*.c')
+    src += Glob(cwd + '/driver/proc/*.c')
+    src += Glob(cwd + '/chip/' + chip + '/*.c')
+
+    # Module-private headers: own driver/chip headers plus the cvi_osdrv
+    # common / chip uapi+kapi+comm header sets (include flags from
+    # Makefile.interdrv.param). osal headers are exported by osal.
+    osdrv_inc = cwd + '/..'
+    LOCAL_CPPPATH = [cwd + '/driver',
+                     cwd + '/driver/proc',
+                     cwd + '/chip/' + chip,
+                     cwd + '/chip/' + chip + '/inc',
+                     cwd + '/chip/common/inc',
+                     osdrv_inc + '/include',
+                     osdrv_inc + '/include/common/uapi',
+                     osdrv_inc + '/include/common/kapi',
+                     osdrv_inc + '/include/common/comm',
+                     osdrv_inc + '/include/chip/' + chip + '/uapi',
+                     osdrv_inc + '/include/chip/' + chip + '/kapi']
+
+    group = DefineGroup('cvi_osdrv_vi', src, depend=['CVI_OSDRV_VI_ENABLE'], LOCAL_CPPPATH=LOCAL_CPPPATH)
+
+    Return('group')

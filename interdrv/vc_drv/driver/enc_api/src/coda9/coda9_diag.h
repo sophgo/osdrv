@@ -1,0 +1,40 @@
+#ifndef __CODA9_DIAG_H__
+#define __CODA9_DIAG_H__
+
+#define CODA9_BMTEST_ALIGN_CLOCKS	(1U << 0)
+#define CODA9_BMTEST_ALIGN_REMAP		(1U << 1)
+#define CODA9_BMTEST_ALIGN_LINEBUF	(1U << 2)
+#define CODA9_BMTEST_ALIGN_VCFAB		(1U << 3)
+#define CODA9_BMTEST_ALIGN_ENC_PARAMS	(1U << 4)
+#define CODA9_BMTEST_ALIGN_FRAME_CTRL	(1U << 5)
+
+#define CODA9_SEC_AXI_BIT		(1U << 0)
+#define CODA9_SEC_AXI_IP		(1U << 1)
+#define CODA9_SEC_AXI_DBK_Y		(1U << 2)
+#define CODA9_SEC_AXI_DBK_C		(1U << 3)
+#define CODA9_SEC_AXI_OVL		(1U << 4)
+#define CODA9_SEC_AXI_BTP		(1U << 5)
+#define CODA9_SEC_AXI_MASK_ALL		0x3fU
+#define CODA9_PHOBOS3_SEC_AXI_SRAM_SIZE	0x7800U
+
+enum coda9_diag_stage {
+	CODA9_DIAG_IDLE,
+	CODA9_DIAG_ENC_SETUP,
+	CODA9_DIAG_SEQ_READY,
+	CODA9_DIAG_SEQ_ISSUE,
+	CODA9_DIAG_SEQ_ISSUED,
+	CODA9_DIAG_SEQ_WAIT,
+	CODA9_DIAG_WAIT_DISPATCH,
+	CODA9_DIAG_WAIT_ENTRY,
+	CODA9_DIAG_WAIT_INITIAL,
+	CODA9_DIAG_WAIT_INTERRUPT,
+	CODA9_DIAG_WAIT_TIMEOUT,
+	CODA9_DIAG_WAIT_DONE,
+	CODA9_DIAG_CLOCK_ERROR,
+};
+
+void coda9_diag_mark(unsigned int stage);
+int coda9_bmtest_align_enabled(unsigned int feature);
+unsigned int coda9_get_sec_axi_mask(void);
+
+#endif /* __CODA9_DIAG_H__ */

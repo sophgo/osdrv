@@ -22,6 +22,7 @@
 enum vpss_device_state {
 	VPSS_DEVICE_IDLE,
 	VPSS_DEVICE_RUNNING,
+	VPSS_DEVICE_HALF,
 	VPSS_DEVICE_END,
 };
 
@@ -74,7 +75,6 @@ struct vpss_job {
 	osal_spinlock       lock;
 	osal_atomic         job_state;
 	struct osal_list_head list;		/* linkage in device job_wait_queue / job_online_queue */
-	osal_workqueue      work;		/* bottom-half: vpss_handle_frame_done */
 };
 
 /* ---- device scheduling ops (chip-specific vtable) ---- */

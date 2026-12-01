@@ -436,7 +436,7 @@ static void _hw_set_border_vpp(struct vpss_core *core, u8 border_idx,
 {
 	struct sclr_border_vpp_cfg border_cfg;
 
-	memset(&border_cfg, 0, sizeof(border_cfg));
+	osal_memset(&border_cfg, 0, sizeof(border_cfg));
 	border_cfg.cfg.b.enable = param->enable;
 	border_cfg.cfg.b.bd_color_r = param->bg_color[0];
 	border_cfg.cfg.b.bd_color_g = param->bg_color[1];
@@ -615,8 +615,8 @@ static int _hw_set_convertto(struct vpss_core *core, const struct convertto_para
 		TRACE_VPSS(DBG_ERR, "convertto only support rgb planar + bf16.\n");
 		return -1;
 	}
-	memcpy(odma_cfg->csc_cfg.convert_to_cfg.a_frac, param->a_frac, sizeof(param->a_frac));
-	memcpy(odma_cfg->csc_cfg.convert_to_cfg.b_frac, param->b_frac, sizeof(param->b_frac));
+	osal_memcpy(odma_cfg->csc_cfg.convert_to_cfg.a_frac, param->a_frac, sizeof(param->a_frac));
+	osal_memcpy(odma_cfg->csc_cfg.convert_to_cfg.b_frac, param->b_frac, sizeof(param->b_frac));
 
 	odma_cfg->csc_cfg.mode = SCL_OUT_CONVERT_TO;
 	odma_cfg->csc_cfg.work_on_border = false;
@@ -631,9 +631,9 @@ static int _hw_set_quant(struct vpss_core *core, const struct sc_quant_param *pa
 	if (!param->enable)
 		return 0;
 
-	memcpy(odma_cfg->csc_cfg.quant_form.sc_frac, param->sc_frac, sizeof(param->sc_frac));
-	memcpy(odma_cfg->csc_cfg.quant_form.sub, param->sub, sizeof(param->sub));
-	memcpy(odma_cfg->csc_cfg.quant_form.sub_frac, param->sub_frac, sizeof(param->sub_frac));
+	osal_memcpy(odma_cfg->csc_cfg.quant_form.sc_frac, param->sc_frac, sizeof(param->sc_frac));
+	osal_memcpy(odma_cfg->csc_cfg.quant_form.sub, param->sub, sizeof(param->sub));
+	osal_memcpy(odma_cfg->csc_cfg.quant_form.sub_frac, param->sub_frac, sizeof(param->sub_frac));
 
 	odma_cfg->csc_cfg.mode = SCL_OUT_QUANT;
 	odma_cfg->csc_cfg.quant_round = (enum sclr_quant_rounding)param->rounding;
@@ -706,7 +706,7 @@ static int _hw_set_gop_cfg(struct vpss_core *core, u8 layer,
 	u32 fb_num_tmp, pix_num;
 	int ret = -1;
 
-	memset(&gop_cfg, 0, sizeof(gop_cfg));
+	osal_memset(&gop_cfg, 0, sizeof(gop_cfg));
 
 	gop_cfg.gop_ctrl.raw &= ~0xfff;
 	gop_cfg.gop_ctrl.b.hscl_en = cfg->hscale_x2;
@@ -911,7 +911,7 @@ static void _hw_tile_set_gop_cfg(struct vpss_core *core, u8 layer,
 	if (cfg->odec.enable || cfg->num_of_gop == 0)
 		return;
 
-	memset(&gop_cfg, 0, sizeof(gop_cfg));
+	osal_memset(&gop_cfg, 0, sizeof(gop_cfg));
 
 	gop_cfg.gop_ctrl.raw &= ~0xfff;
 	gop_cfg.gop_ctrl.b.hscl_en = cfg->hscale_x2;
@@ -1803,7 +1803,7 @@ static int _map_border_to_cmdq(struct vpss_core *core, const struct vpss_sc_cfg 
 	for (i = 0; i < SCL_MAX_BORDER_VPP; i++) {
 		const struct sc_border_vpp_param *bp = &chn->border_vpp_cfg[i];
 
-		memset(&vpp, 0, sizeof(vpp));
+		osal_memset(&vpp, 0, sizeof(vpp));
 		vpp.cfg.b.enable = bp->enable;
 		vpp.cfg.b.bd_color_r = bp->bg_color[0];
 		vpp.cfg.b.bd_color_g = bp->bg_color[1];
@@ -1840,7 +1840,7 @@ static int _map_cover_to_cmdq(struct vpss_core *core, const struct vpss_sc_cfg *
 	for (i = 0; i < SCL_MAX_COVER; i++) {
 		const struct sc_cover_param *cp = &chn->cover_cfg[i];
 
-		memset(&cover, 0, sizeof(cover));
+		osal_memset(&cover, 0, sizeof(cover));
 		if (cp->enable) {
 			cover.start.b.enable = 1;
 			cover.start.b.x = cp->rect.left;
@@ -1931,7 +1931,7 @@ static int vpss_hw_cmdq_add_task(struct vpss_core *core,
 
 	if (cmd_idx == 0) {
 		osal_ion_cache_invalidate(cmdq_phy_addr, cmdq_vir_addr, cmdq_buf_size);
-		memset(cmdq_vir_addr, 0, cmdq_buf_size);
+		osal_memset(cmdq_vir_addr, 0, cmdq_buf_size);
 		//vpss_hw_reset(core, false, true);
 		//vpss_hw_ip_init(core);
 	}
@@ -2764,7 +2764,7 @@ void vpss_get_csc_mtrx(enum vpss_csc csc, struct vpss_csc_matrix *mtrx)
 	struct sclr_csc_matrix *sclr_mtrx;
 
 	sclr_mtrx = sclr_get_csc_mtrx((enum sclr_csc)csc);
-	memcpy(mtrx, sclr_mtrx, sizeof(*mtrx));
+	osal_memcpy(mtrx, sclr_mtrx, sizeof(*mtrx));
 }
 
 /* ---- CSC utility (ops callback, delegates to public) ---- */

@@ -1,3 +1,4 @@
+#include "osal.h"
 #include "osal_types.h"
 
 #include "comm_video.h"
@@ -231,7 +232,7 @@ static int mesh_gdc_do_rot(struct ldc_ctx *ctx, struct vb_s *vb_in
 	job->identity.sync_io = sync_io;
 	job->identity.mod_id = mod_id;
 	job->identity.id = vb_in->buf.frm_num;
-	snprintf(job->identity.name, sizeof(job->identity.name)
+	osal_snprintf(job->identity.name, sizeof(job->identity.name)
 		, "dev_%d_chn_%d", p_cb_param->chn.dev_id, p_cb_param->chn.chn_id);
 
 	ret = ldc_end_job(ctx, data.handle);
@@ -389,7 +390,7 @@ static int mesh_gdc_do_ldc(struct ldc_ctx *ctx, const void *usage_param, struct 
 	job->identity.mod_id = mod_id;
 	job->identity.id = vb_in->buf.frm_num;
 	p_cb_param = (struct _gdc_cb_param *)cb_param;
-	snprintf(job->identity.name, sizeof(job->identity.name)
+	osal_snprintf(job->identity.name, sizeof(job->identity.name)
 		, "dev_%d_chn_%d", p_cb_param->chn.dev_id, p_cb_param->chn.chn_id);
 
 	ret = ldc_end_job(ctx, data.handle);

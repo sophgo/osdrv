@@ -16,6 +16,7 @@
 #include "base_common.h"
 
 #define VPSS_TIMEOUT_US (3000000)
+#define VPSS_SUSPEND_TIMEOUT_MS (40)	/* match the drain window of vpss_device_remove_job */
 
 
 /* ---- ISR upward callback: core → device ISR notify ---- */
@@ -356,7 +357,7 @@ static int _vpss_core_cb(void *dev, cb_modules_id caller, u32 cmd, void *arg)
 	case VPSS_CB_GET_MLV_INFO: {
 		struct vpss_grp_mlv_info *mlv_info = (struct vpss_grp_mlv_info *)arg;
 		/* TODO: fill mlv info from grp_ctx */
-		memset(&mlv_info->m_lv_i, 0, sizeof(mlv_info->m_lv_i));
+		osal_memset(&mlv_info->m_lv_i, 0, sizeof(mlv_info->m_lv_i));
 		rc = 0;
 		break;
 	}
@@ -468,16 +469,9 @@ static void _vpss_ctx_init(struct vpss_ctx *ctx)
 	for (i = 0; i < VPSS_MAX_GRP_NUM; ++i)
 		ctx->grp_used[i] = false;
 
-	ctx->sb_phy_addr = 0;
-	ctx->sb_width = 0;
-	ctx->sb_height = 0;
-	ctx->sb_buf_line = 0;
-	ctx->sb_buffer_size = 0;
-
 	/* default: single mode, offline input */
 	ctx->vpss_mode.mode = VPSS_MODE_SINGLE;
 	ctx->vpss_mode.input[0] = VPSS_INPUT_MEM;
-
 	osal_mutex_unlock(&ctx->lock);
 }
 
@@ -546,6 +540,8 @@ int vpss_drv_init(struct vpss_drv_dev *dev, osal_platform_device *pdev)
 
 	/* global lock */
 	osal_spin_lock_init(&dev->lock);
+
+	dev->is_open = false;
 
 	/* initialize each vpss core */
 	for (i = 0; i < VPSS_CORE_NUM; i++) {
@@ -655,6 +651,8 @@ int vpss_drv_open(struct vpss_drv_dev *dev)
 	ret = osal_timer_start(&dev->timer);
 	if (ret)
 		TRACE_VPSS(DBG_WARN, "osal_timer_start failed, ret=%d.\n", ret);
+
+	dev->is_open = true;
 	return 0;
 }
 
@@ -662,5 +660,94 @@ int vpss_drv_release(struct vpss_drv_dev *dev)
 {
 	osal_timer_stop(&dev->timer);
 	vpss_release_all_grp(&dev->ctx);
+	dev->is_open = false;
+	return 0;
+}
+
+int vpss_drv_suspend(struct vpss_drv_dev *dev)
+{
+	int i, count;
+	struct vpss_ctx *ctx = &dev->ctx;
+	struct vpss_device *device;
+
+	if (!dev)
+		return OSAL_EINVAL;
+
+	TRACE_VPSS(DBG_WARN, "vpss suspend +++\n");
+
+	/* 1. stop the stats timer */
+	if (dev->is_open)
+		osal_timer_stop(&dev->timer);
+
+	/* 2. handler thread skips scheduling from now on */
+	ctx->hdl_ctx.is_suspend = 1;
+
+	/* 3. wait for hardware to finish the running job.
+	 * Frame completion (incl. the last tile of a tile job) runs through
+	 * job_finish_complete, which clears device->job and sets the device
+	 * back to VPSS_DEVICE_IDLE. */
+	for (i = 0; i < VPSS_DEVICE_NUM; i++) {
+		device = &dev->device[i];
+		device->is_suspend = true;
+		count = VPSS_SUSPEND_TIMEOUT_MS;
+
+		while (count-- > 0) {
+			if (osal_atomic_read(&device->state) == VPSS_DEVICE_IDLE)
+				break;
+			osal_msleep(1);
+		}
+
+		if (osal_atomic_read(&device->state) != VPSS_DEVICE_IDLE)
+			TRACE_VPSS(DBG_WARN, "dev(%d) busy, force suspend.\n", device->id);
+	}
+
+	/* 4. quiesce each core */
+	for (i = 0; i < VPSS_CORE_NUM; i++)
+		vpss_core_suspend(&dev->core[i]);
+
+	TRACE_VPSS(DBG_WARN, "vpss suspend ---\n");
+	return 0;
+}
+
+int vpss_drv_resume(struct vpss_drv_dev *dev)
+{
+	int i;
+	struct vpss_ctx *ctx = &dev->ctx;
+	struct vpss_grp_ctx *grp_ctx;
+
+	if (!dev)
+		return OSAL_EINVAL;
+
+	TRACE_VPSS(DBG_WARN, "vpss resume +++\n");
+
+	/* restore each core */
+	for (i = 0; i < VPSS_CORE_NUM; i++)
+		vpss_core_resume(&dev->core[i]);
+
+	for (i = 0; i < VPSS_DEVICE_NUM; i++)
+		dev->device[i].is_suspend = false;
+
+	/* let the handler thread schedule again */
+	ctx->hdl_ctx.is_suspend = 0;
+
+	/* restart the stats timer */
+	if (dev->is_open)
+		osal_timer_start(&dev->timer);
+
+	for (i = 0; i < VPSS_MAX_GRP_NUM; i++) {
+		grp_ctx = dev->ctx.grp_ctx[i];
+		if (!grp_ctx || !grp_ctx->is_started)
+			continue;
+		osal_spin_lock(&grp_ctx->jobq_lock);
+		if (FIFO_EMPTY(&grp_ctx->done_jobq)) {
+			osal_spin_unlock(&grp_ctx->jobq_lock);
+			continue;
+		}
+		osal_spin_unlock(&grp_ctx->jobq_lock);
+		TRACE_VPSS(DBG_INFO, "vpss grp(%d) workqueue schedule.\n", i);
+		osal_workqueue_schedule_highpri(&grp_ctx->work);
+	}
+
+	TRACE_VPSS(DBG_WARN, "vpss resume ---\n");
 	return 0;
 }

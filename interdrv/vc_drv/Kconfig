@@ -1,0 +1,23 @@
+config CVI_OSDRV_VC_DRV_ENABLE
+    bool "Build vc_drv driver (video codec)"
+    depends on CVI_OSDRV_ENABLE
+    default y
+    help
+      Build the OSDRV vc_drv (video codec) kernel driver.
+
+config VC_DRV_CODA988_ENC
+	bool "Coda988 H264/H265 encoder support"
+	depends on CVI_OSDRV_VC_DRV_ENABLE
+	default n
+	help
+	  Enable the Coda988 (Coda9 IP) H264/H265 hardware encoder adapter
+	  within the vc_drv kernel module. This integrates the Chips&Media
+	  coda988 encoder API alongside the existing VEPU encoder backend.
+
+	  The encoder backend is selected at runtime based on the ENC_DEV_TYPE
+	  setting. When this option is enabled, the coda9 backend (ENC_CNM_DEV)
+	  is available as an alternative to the default BKE VEPU backend.
+
+	  This option adds approximately 50KB to the vc_drv module size.
+
+	  If unsure, say N.

@@ -160,15 +160,12 @@ static osal_platform_driver sys_driver = {
 	.resource_count = ARRAY_SIZE(sys_resource_table),
 };
 
-osal_module_platform_driver(sys_driver);
+osal_module_platform_driver(sys_driver, 2);
 OSAL_MODULE_DESCRIPTION("Soph SoC SYS driver");
 OSAL_MODULE_LICENSE("GPL");
 
-#if defined(CONFIG_KERNEL_RHINO)
-/* AliOS: exported driver entry points */
+#ifndef __linux__
 #include <stdlib.h>
-#include <aos/cli.h>
-
 
 long sys_driver_ioctl(unsigned int cmd, unsigned long arg)
 {
@@ -201,18 +198,18 @@ long sys_driver_ioctl(unsigned int cmd, unsigned long arg)
     return OSAL_EINVAL;
 }
 
-static void set_sys_log_level(int32_t argc, char **argv)
+static void set_sys_log_level(int argc, char **argv)
 {
 	int level;
 
 	if (argc >= 2) {
 		level = atoi(argv[1]);
-		aos_debug_printf("Set sys_log_lv, (%d) -> (%d).\n", sys_log_lv, level);
+		osal_printf("Set sys_log_lv, (%d) -> (%d).\n", sys_log_lv, level);
 		sys_log_lv = level;
 	} else {
-		aos_debug_printf("sys_log_lv = %d.\n", sys_log_lv);
+		osal_printf("sys_log_lv = %d.\n", sys_log_lv);
 	}
 }
 
-ALIOS_CLI_CMD_REGISTER(set_sys_log_level, sys_log_lv, set sys_log_lv);
+OSAL_CLI_CMD_REGISTER(set_sys_log_level, sys_log_lv, set sys_log_lv);
 #endif

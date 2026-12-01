@@ -2,7 +2,9 @@
 #include "vi_misc.h"
 #include "vi_common.h"
 
-#ifdef CONFIG_KERNEL_RHINO
+#if defined(CONFIG_KERNEL_RTT)
+#include "module/osal_gpio.h"
+#elif defined(CONFIG_KERNEL_RHINO)
 #include "module/osal_addr.h"
 #include <drv/gpio.h>
 #else
@@ -30,7 +32,39 @@ static int _vi_misc_gpio_validate(int port, int pin)
 	return gpio_idx;
 }
 
-#ifdef CONFIG_KERNEL_RHINO
+#if defined(CONFIG_KERNEL_RTT)
+
+int vi_misc_gpio_request(void **handle, int port, int pin, char *label)
+{
+	(void)label;
+
+	if (_vi_misc_gpio_validate(port, pin) < 0)
+		return -1;
+
+	return osal_gpio_init(handle, port);
+}
+
+int vi_misc_gpio_dir(void **handle, int port, int pin, int dir, int value)
+{
+	return osal_gpio_dir(handle, 1 << pin, dir);
+}
+
+int vi_misc_gpio_set_value(void **handle, int port, int pin, int value)
+{
+	return osal_gpio_write(handle, 1 << pin, value);
+}
+
+int vi_misc_gpio_free(void **handle, int port, int pin)
+{
+	(void)port;
+	(void)pin;
+
+	osal_gpio_deinit(handle);
+
+	return 0;
+}
+
+#elif defined(CONFIG_KERNEL_RHINO)
 
 int vi_misc_gpio_request(void **handle, int port, int pin, char *label)
 {

@@ -1,0 +1,6 @@
+config CVI_OSDRV_CIF_ENABLE
+    bool "Build cif driver"
+    depends on CVI_OSDRV_ENABLE
+    default y
+    help
+      Build the OSDRV cif kernel driver.

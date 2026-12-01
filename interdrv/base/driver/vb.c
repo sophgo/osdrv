@@ -124,14 +124,14 @@ static int _hash_cb_print_pool(long long unsigned int key, void *value, void *co
 	int id_max = ARRAY_SIZE(g_show_mod_ids);
 
 	if (vb->poolid == *poolid) {
-		len = snprintf(str, sizeof(str), "Pool[%d] vb paddr:0x%llx usr_cnt(%d) /",
+		len = osal_snprintf(str, sizeof(str), "Pool[%d] vb paddr:0x%llx usr_cnt(%d) /",
 			vb->poolid, (unsigned long long)vb->phy_addr, osal_atomic_read(&vb->usr_cnt));
 		if (len < 0)
 			return OSAL_SUCCESS;
 
 		for (i = 0; i < id_max; ++i) {
 			if (osal_atomic_read(&vb->mod_ids) & BIT(g_show_mod_ids[i])) {
-				len += snprintf(str + len, sizeof(str) - len, "%s/", sys_get_modname(g_show_mod_ids[i]));
+				len += osal_snprintf(str + len, sizeof(str) - len, "%s/", sys_get_modname(g_show_mod_ids[i]));
 				if (len >= (int)sizeof(str))
 					break;
 			}
@@ -193,7 +193,7 @@ static void _vb_cleanup(void)
 			}
 			osal_mutex_unlock(&pool_ctx->reqq_lock);
 			osal_mutex_destroy(&pool_ctx->reqq_lock);
-			memset(pool_ctx, 0, sizeof(struct vb_pool_ctx));
+			osal_memset(pool_ctx, 0, sizeof(struct vb_pool_ctx));
 		}
 	}
 
@@ -241,7 +241,7 @@ static int32_t _vb_destroy_pool(vb_pool poolid)
 	osal_mutex_unlock(&pool_ctx->reqq_lock);
 	osal_mutex_destroy(&pool_ctx->reqq_lock);
 
-	memset(pool_ctx, 0, sizeof(struct vb_pool_ctx));
+	osal_memset(pool_ctx, 0, sizeof(struct vb_pool_ctx));
 	return 0;
 }
 
@@ -274,7 +274,7 @@ static int32_t _vb_create_pool(struct vb_pool_cfg *config, bool is_comm)
 	pool_size = (uint32_t)total_size;
 	is_cache = (config->remap_mode == VB_REMAP_MODE_CACHED);
 
-	snprintf(ion_name, 10, "VbPool%d", pool_id);
+	osal_snprintf(ion_name, 10, "VbPool%d", pool_id);
 	ret = osal_ion_alloc((unsigned long *)&pool_ctx->membase, &ion_v, (uint8_t *)ion_name, pool_size, is_cache);
 	if (ret) {
 		TRACE_BASE(DBG_ERR, "osal_ion_alloc fail! ret(%d)\n", ret);
@@ -309,11 +309,11 @@ static int32_t _vb_create_pool(struct vb_pool_cfg *config, bool is_comm)
 	pool_ctx->is_ex_pool = false;
 	pool_ctx->free_blk_cnt = config->blk_cnt;
 	pool_ctx->min_free_blk_cnt = pool_ctx->free_blk_cnt;
-	if (strlen((char *)config->pool_name) != 0)
-		strncpy((char *)pool_ctx->pool_name, (char *)config->pool_name,
+	if (osal_strlen((char *)config->pool_name) != 0)
+		osal_strncpy((char *)pool_ctx->pool_name, (char *)config->pool_name,
 			sizeof(pool_ctx->pool_name));
 	else
-		strncpy(pool_ctx->pool_name, "vbpool", sizeof(pool_ctx->pool_name));
+		osal_strncpy(pool_ctx->pool_name, "vbpool", sizeof(pool_ctx->pool_name));
 	pool_ctx->pool_name[VB_POOL_NAME_LEN - 1] = '\0';
 
 	FIFO_INIT(&pool_ctx->freelist, pool_ctx->blk_cnt);
@@ -325,7 +325,7 @@ static int32_t _vb_create_pool(struct vb_pool_cfg *config, bool is_comm)
 			_vb_destroy_pool(pool_id);
 			return OSAL_ENOMEM;
 		}
-		memset(&p->buf, 0, sizeof(p->buf));
+		osal_memset(&p->buf, 0, sizeof(p->buf));
 		p->phy_addr = pool_ctx->mem_base_align + (i * pool_ctx->blk_size);
 		p->vir_addr = pool_ctx->vmembase + (p->phy_addr - pool_ctx->mem_base_align);
 		p->poolid = pool_id;
@@ -368,7 +368,7 @@ static int32_t _vb_create_ex_pool(struct vb_pool_ex_cfg *config)
 	pool_ctx->is_ex_pool = true;
 	pool_ctx->free_blk_cnt = config->blk_cnt;
 	pool_ctx->min_free_blk_cnt = pool_ctx->free_blk_cnt;
-	strncpy(pool_ctx->pool_name, "vbpoolex", sizeof(pool_ctx->pool_name));
+	osal_strncpy(pool_ctx->pool_name, "vbpoolex", sizeof(pool_ctx->pool_name));
 	pool_ctx->pool_name[VB_POOL_NAME_LEN - 1] = '\0';
 
 	FIFO_INIT(&pool_ctx->freelist, pool_ctx->blk_cnt);
@@ -380,7 +380,7 @@ static int32_t _vb_create_ex_pool(struct vb_pool_ex_cfg *config)
 			_vb_destroy_pool(pool_id);
 			return OSAL_ENOMEM;
 		}
-		memset(&p->buf, 0, sizeof(p->buf));
+		osal_memset(&p->buf, 0, sizeof(p->buf));
 		p->phy_addr = config->addr_p[i][0];
 		p->vir_addr = 0;
 		p->poolid = pool_id;
@@ -786,7 +786,7 @@ vb_blk vb_create_block(uint64_t phy_addr, void *vir_addr, vb_pool pool_id, bool 
 		return VB_INVALID_HANDLE;
 	}
 
-	memset(&p->buf, 0, sizeof(p->buf));
+	osal_memset(&p->buf, 0, sizeof(p->buf));
 	p->phy_addr = phy_addr;
 	p->vir_addr = vir_addr;
 	p->poolid = pool_id;
@@ -899,7 +899,7 @@ int32_t vb_release_block(vb_blk blk)
 
 		pool = &g_vb_ctx[vb->poolid];
 		osal_mutex_lock(&pool->lock);
-		memset(&vb->buf, 0, sizeof(vb->buf));
+		osal_memset(&vb->buf, 0, sizeof(vb->buf));
 		osal_atomic_set(&vb->usr_cnt, 0);
 		osal_atomic_set(&vb->mod_ids, 0);
 		FIFO_PUSH(&pool->freelist, vb);

@@ -355,6 +355,8 @@ int  vpss_core_init(struct vpss_core *core, osal_platform_device *pdev,
 int  vpss_core_deinit(struct vpss_core *core);
 void vpss_core_reset(struct vpss_core *core, bool is_sbm, bool toggle);
 void vpss_core_clear_sbm(struct vpss_core *core);
+void vpss_core_suspend(struct vpss_core *core);
+void vpss_core_resume(struct vpss_core *core);
 
 void vpss_core_set_cfg(struct vpss_core *core, const struct vpss_img_in_cfg *grp_cfg,
 	const struct vpss_sc_cfg *chn_cfg);

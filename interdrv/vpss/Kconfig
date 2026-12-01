@@ -1,0 +1,6 @@
+config CVI_OSDRV_VPSS_ENABLE
+    bool "Build vpss driver (video processing sub-system)"
+    depends on CVI_OSDRV_ENABLE
+    default y
+    help
+      Build the OSDRV vpss (video processing sub-system) kernel driver.

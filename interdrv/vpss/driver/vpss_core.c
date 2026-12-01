@@ -71,6 +71,8 @@ static int fill_param_from_cfg(u8 id, struct vpss_core *core)
 static int _vpss_core_isr_handler(int irq, void *data)
 {
 	struct vpss_core *core = (struct vpss_core *)data;
+	unsigned long flags;
+	bool frame_done = false;
 
 	if (core->irq_num != (u32)irq) {
 		TRACE_VPSS(DBG_ERR, "core(%d) irq(%d) mismatch, expected(%d).\n",
@@ -78,33 +80,30 @@ static int _vpss_core_isr_handler(int irq, void *data)
 		return OSAL_IRQ_NONE;
 	}
 
+	osal_spin_lock_irqsave(&core->lock, &flags);
 	core->ops->intr_clear(core, &core->intr_status);
 
 	if (core->intr_status.cmdq_end) {
 		core->intr_status.cmdq_end = false;
-		osal_atomic_cmpxchg(&core->state, VPSS_RUNNING, VPSS_END);
-		core->cmdq_int_cnt++;
-
-		/* reset cmdq buffer so the next job packs commands from scratch */
 		core->ops->cmdq_clear(core);
+		core->cmdq_int_cnt++;
+		osal_atomic_cmpxchg(&core->state, VPSS_RUNNING, VPSS_END);
+		frame_done = true;
 		TRACE_VPSS(DBG_DEBUG, "core(%d) cmdq_end, state->END.\n", core->id);
-		/* device layer callback handled via device->job_done */
-		core->frame_done_notify(core->data);
-		return OSAL_IRQ_HANDLED;
-	}
-
-	if (core->intr_status.sc_end && core->intr_status.img_end) {
+	} else if (core->intr_status.sc_end && core->intr_status.img_end) {
 		core->intr_status.sc_end = false;
 		core->intr_status.img_end = false;
 		core->checksum = core->ops->get_checksum(core);
-		osal_atomic_cmpxchg(&core->state, VPSS_RUNNING, VPSS_END);
 		core->int_cnt++;
+		osal_atomic_cmpxchg(&core->state, VPSS_RUNNING, VPSS_END);
+		frame_done = true;
 		TRACE_VPSS(DBG_DEBUG, "core(%d) sc_end, state->END.\n", core->id);
-
-		/* device layer callback handled via device->job_done */
-		core->frame_done_notify(core->data);
-		return OSAL_IRQ_HANDLED;
 	}
+	osal_spin_unlock_irqrestore(&core->lock, &flags);
+
+	/* device layer callback handled via device->job_done */
+	if (frame_done)
+		core->frame_done_notify(core->data);
 
 	return OSAL_IRQ_HANDLED;
 }
@@ -174,8 +173,8 @@ int vpss_core_init(struct vpss_core *core, osal_platform_device *pdev,
 	core->start_cnt = 0;
 	core->int_cnt = 0;
 	core->data = NULL;
-	memset(&core->intr_status, 0, sizeof(core->intr_status));
-	memset(&core->cfg, 0, sizeof(core->cfg));
+	osal_memset(&core->intr_status, 0, sizeof(core->intr_status));
+	osal_memset(&core->cfg, 0, sizeof(core->cfg));
 	core->ext_task = (core->id == EXT_TASK_VPSS_INDEX);
 	/* cmdq buffer allocated at driver load for vpss2 (the cmdq executor) */
 	if (core->support_rdma && core->ext_task) {
@@ -237,10 +236,11 @@ void vpss_core_reset(struct vpss_core *core, bool is_sbm, bool toggle)
 	if (!core || !core->ops)
 		return;
 
+	if (!osal_clk_is_enabled(core->clk))
+		osal_clk_enable(core->clk);
 	core->ops->reset(core, is_sbm, toggle);
 	osal_atomic_set(&core->state, VPSS_IDLE);
-	if (osal_clk_is_enabled(core->clk))
-		osal_clk_disable(core->clk);
+	osal_clk_disable(core->clk);
 	TRACE_VPSS(DBG_INFO, "vpss core(%d) reset (sbm=%d, toggle=%d).\n",
 		   core->id, is_sbm, toggle);
 }
@@ -291,6 +291,7 @@ int vpss_core_commit(struct vpss_core *core, bool sc_enable, bool is_share)
 	}
 
 	/* register-direct: write img (+sc) + top to registers */
+	osal_clk_enable(core->clk);
 	core->ops->img_update(core);
 	if (sc_enable) {
 		core->ops->sc_update(core);
@@ -300,6 +301,7 @@ int vpss_core_commit(struct vpss_core *core, bool sc_enable, bool is_share)
 		osal_atomic_set(&core->state, VPSS_END);
 	}
 	core->ops->top_update(core, is_share, sc_enable);
+	osal_clk_disable(core->clk);
 
 	return 0;
 }
@@ -382,12 +384,14 @@ int vpss_core_tile_update(struct vpss_core *core, u8 h_num, u8 v_num,
 	if (!core || !core->ops || !cfg)
 		return OSAL_EINVAL;
 
+	osal_clk_enable(core->clk);
 	ret = core->ops->tile_update(core, h_num, v_num, index, cfg);
 	if (ret) {
 		osal_atomic_set(&core->state, VPSS_END);
 	} else {
 		osal_atomic_set(&core->state, VPSS_RUNNING);
 	}
+	osal_clk_disable(core->clk);
 
 	return  ret;
 }
@@ -413,7 +417,26 @@ void vpss_core_clear_sbm(struct vpss_core *core)
 	if (!core || !core->ops || !core->ops->clear_sbm)
 		return;
 
+	osal_clk_enable(core->clk);
 	core->ops->clear_sbm(core);
+	osal_clk_disable(core->clk);
+}
+
+void vpss_core_suspend(struct vpss_core *core)
+{
+	if (!core)
+		return;
+}
+
+void vpss_core_resume(struct vpss_core *core)
+{
+	if (!core || !core->ops)
+		return;
+
+	/* re-init the IP: enable clk → ip_init → disable clk (as at probe) */
+	osal_clk_enable(core->clk);
+	core->ops->init(core);
+	osal_clk_disable(core->clk);
 }
 
 void vpss_core_get_gop_addr(struct vpss_core *core, u8 layer, u8 ow_inst, u64 *addr)

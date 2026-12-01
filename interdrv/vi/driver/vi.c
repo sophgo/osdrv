@@ -5,7 +5,6 @@
 #include "base_cb.h"
 #include "cif_cb.h"
 #include "vpss_cb.h"
-#include "venc_cb.h"
 #include "vi_cb.h"
 #include "ldc_cb.h"
 #include "snsr_cb.h"
@@ -4880,19 +4879,6 @@ int vi_isp_stop_streaming(struct vi_dev *vdev, uint8_t pipe, uint8_t chn)
 
 	last_chn = (ctx->pipe[pipe].cfg.chn_enable & ~BIT(chn)) == 0;
 	if (last_chn) {
-		struct venc_pipeline_stop_info info = {
-			.vpss_grp = pipe,
-			.vpss_chn = VENC_PIPELINE_STOP_ALL_CHN,
-			.stop_vpss = 1,
-		};
-		struct base_exe_m_cb exe_cb = {
-			.callee = E_MODULE_VCODEC,
-			.caller = E_MODULE_VI,
-			.cmd_id = VENC_CB_PIPELINE_STOP,
-			.data = &info,
-		};
-		int ret;
-
 		if (ctx->is_rawreplay) {
 			ctx->is_rawreplay = false;
 			usr_pic_time_remove(vdev);
@@ -4902,19 +4888,6 @@ int vi_isp_stop_streaming(struct vi_dev *vdev, uint8_t pipe, uint8_t chn)
 			vi_pr(VI_ERR,
 				"pipe(%d) ISP error handler quiesce failed\n",
 				pipe);
-			return ERR_VI_SYS_NOTREADY;
-		}
-
-		ret = base_exe_module_cb(&exe_cb);
-
-		if (ret != 0)
-			vi_pr(VI_WARN,
-				"pipe(%d) reverse pipeline stop failed(%d)\n",
-				pipe, ret);
-		if (ret != 0) {
-			vi_pr(VI_ERR,
-				"pipe(%d) keep streaming because VENC SBM reverse stop failed(%d)\n",
-				pipe, ret);
 			return ERR_VI_SYS_NOTREADY;
 		}
 	}

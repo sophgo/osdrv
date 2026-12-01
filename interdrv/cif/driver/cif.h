@@ -12,9 +12,6 @@
 #define CIF_PROC_NAME "mipi_rx"
 #define MIPI_RX_DEV_NAME "soph-mipi-rx"
 #define MAX_CIF_PROC_BUF 96
-#ifndef CONFIG_PROC_FS
-#define CONFIG_PROC_FS
-#endif
 #ifndef BIT
 #define BIT(n)       (1UL << (n))
 #endif

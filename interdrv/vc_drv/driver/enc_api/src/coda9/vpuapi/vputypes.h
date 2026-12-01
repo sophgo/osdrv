@@ -1,0 +1,126 @@
+//--=========================================================================--
+//  This file is a part of VPU Reference API project
+//-----------------------------------------------------------------------------
+//
+//       This confidential and proprietary software may be used only
+//     as authorized by a licensing agreement from Chips&Media Inc.
+//     In the event of publication, the following notice is applicable:
+//
+//            (C) COPYRIGHT 2006 - 2013  CHIPS&MEDIA INC.
+//                      ALL RIGHTS RESERVED
+//
+//       The entire notice above must be reproduced on all authorized
+//       copies.
+//
+//--=========================================================================--
+
+#ifndef _VPU_TYPES_H_
+#define _VPU_TYPES_H_
+
+#ifndef PLATFORM_ALIOS
+#include <linux/types.h>
+#include <linux/cvi_type.h>
+#else
+#include "cvi_type.h"
+#endif
+
+/**
+ * @brief    This type is an 8-bit unsigned integral type, which is used for
+ * declaring pixel data.
+ */
+typedef CVI_U8 Uint8;
+
+/**
+ * @brief    This type is a 32-bit unsigned integral type, which is used for
+ * declaring variables with wide ranges and no signs such as size of buffer.
+ */
+typedef CVI_U32 Uint32;
+
+/**
+ * @brief    This type is a 16-bit unsigned integral type.
+ */
+typedef CVI_U16 Uint16;
+
+/**
+ * @brief    This type is an 8-bit signed integral type.
+ */
+typedef CVI_S8 Int8;
+
+/**
+ * @brief    This type is a 32-bit signed integral type.
+ */
+typedef CVI_S32 Int32;
+
+/**
+ * @brief    This type is a 16-bit signed integral type.
+ */
+typedef CVI_S16 Int16;
+#if defined(_MSC_VER)
+typedef unsigned __int64 Uint64;
+typedef __int64 Int64;
+#elif defined(__arm__) || defined(__aarch64__) || defined(__riscv)
+/* Coda9 code uses %llu/%llX to format Uint64/PhysicalAddress, which requires
+ * unsigned long long on 64-bit LP64 RISC-V (where CVI_U64 = uint64_t =
+ * unsigned long). Define Uint64 as unsigned long long so format strings match.
+ * Int64 remains CVI_S32 per the original AliOS coda9 intent (32-bit signed
+ * despite the name; legacy quirk from the original Linux coda9 port). */
+typedef unsigned long long Uint64;
+typedef CVI_S32 Int64;
+#else
+typedef CVI_U64 Uint64;
+typedef CVI_S64 Int64;
+#endif
+#ifndef PhysicalAddress
+/**
+* @brief    This is a type for representing physical addresses which are
+recognizable by VPU. In general, VPU hardware does not know about virtual
+address space which is set and handled by host processor. All these virtual
+addresses are translated into physical addresses by Memory Management Unit. All
+data buffer addresses such as stream buffer and frame buffer should be given to
+VPU as an address on physical address space.
+*/
+#if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
+typedef Uint64 PhysicalAddress;
+#else
+#if defined(__amd64__) || defined(__x86_64__)
+typedef Uint64 PhysicalAddress;
+#else
+typedef Uint32 PhysicalAddress;
+#endif
+#endif
+#endif
+#ifndef BYTE
+/**
+ * @brief This type is an 8-bit unsigned integral type.
+ */
+typedef unsigned char BYTE;
+#endif
+#ifndef BOOL
+typedef int BOOL;
+#endif
+#ifndef TRUE
+#define TRUE 1
+#endif /* TRUE */
+#ifndef FALSE
+#define FALSE 0
+#endif /* FALSE */
+#ifndef NULL
+#define NULL 0
+#endif
+
+#ifndef UNREFERENCED_PARAMETER
+#define UNREFERENCED_PARAMETER(P)                                              \
+	/*lint -save -e527 -e530 */                                            \
+	{                                                                      \
+		(P) = (P);                                                     \
+	}                                                                      \
+	/*lint -restore */
+#endif
+
+#ifdef __GNUC__
+#define UNREFERENCED_FUNCTION __attribute__((unused))
+#else
+#define UNREFERENCED_FUNCTION
+#endif
+
+#endif /* _VPU_TYPES_H_ */

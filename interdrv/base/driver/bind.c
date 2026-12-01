@@ -60,7 +60,7 @@ int32_t mmf_bind(mmf_chn_s *src_chn, mmf_chn_s *dest_chn)
 	// if src not found
 	for (i = 0; i < BIND_NODE_MAXNUM; ++i) {
 		if (!bind_nodes[i].used) {
-			memset(&bind_nodes[i], 0, sizeof(bind_nodes[i]));
+			osal_memset(&bind_nodes[i], 0, sizeof(bind_nodes[i]));
 			bind_nodes[i].used = true;
 			bind_nodes[i].src = *src_chn;
 			bind_nodes[i].dsts.num = 1;
@@ -77,7 +77,7 @@ int32_t mmf_bind(mmf_chn_s *src_chn, mmf_chn_s *dest_chn)
 
 	item = osal_kzalloc(sizeof(*item), OSAL_GFP_ATOMIC);
 	if (item == NULL) {
-		memset(&bind_nodes[i], 0, sizeof(bind_nodes[i]));
+		osal_memset(&bind_nodes[i], 0, sizeof(bind_nodes[i]));
 		ret = ERR_SYS_NOMEM;
 		goto BIND_EXIT;
 	}
@@ -184,7 +184,7 @@ void bind_init(void)
 {
 	TAILQ_INIT(&binds);
 	osal_spin_lock_init(&bind_lock);
-	memset(bind_nodes, 0, sizeof(bind_nodes));
+	osal_memset(bind_nodes, 0, sizeof(bind_nodes));
 }
 
 void bind_deinit(void)
@@ -197,7 +197,7 @@ void bind_deinit(void)
 		TAILQ_REMOVE(&binds, item, tailq);
 		osal_kfree(item);
 	}
-	memset(bind_nodes, 0, sizeof(bind_nodes));
+	osal_memset(bind_nodes, 0, sizeof(bind_nodes));
 	osal_spin_unlock_irqrestore(&bind_lock, &flags);
 	osal_spin_lock_destroy(&bind_lock);
 }

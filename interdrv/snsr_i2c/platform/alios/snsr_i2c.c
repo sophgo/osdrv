@@ -424,12 +424,12 @@ static int snsr_i2c_remove(void)
 	return 0;
 }
 
-int driver_snsr_i2c_init(void)
+int snsr_i2c_driver_init(void)
 {
 	return snsr_i2c_probe();
 }
 
-void driver_snsr_i2c_exit(void)
+void snsr_i2c_driver_exit(void)
 {
 	snsr_i2c_remove();
 }

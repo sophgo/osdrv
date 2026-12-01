@@ -200,7 +200,11 @@ struct vpss_grp_ctx {
 	s16 offset_right;
 	//job
 	void *job_buffer;
-	struct vpssjobq jobq;
+	struct vpssjobq free_jobq;	/* idle jobs ready for dispatch */
+	struct vpssjobq done_jobq;	/* HW-finished jobs queued by job_cb,
+					 * drained by the grp frame-done work */
+	osal_spinlock jobq_lock;	/* guards free_jobq + done_jobq */
+	osal_workqueue work;		/* grp-level frame-done bottom half */
 	//handle
 	struct vpss_device *device_ptr;	/* back-pointer to owning vpss_device */
 	//hdl_ctx
@@ -218,11 +222,6 @@ struct vpss_ctx {
 	struct vpss_handler_ctx hdl_ctx;
 	bool grp_used[VPSS_MAX_GRP_NUM];
 	vpss_mod_param_s mod_param;
-	u64 sb_phy_addr;
-	u32 sb_width;
-	u32 sb_height;
-	u32 sb_buf_line;
-	u32 sb_buffer_size;
 	osal_mutex lock;
 };
 

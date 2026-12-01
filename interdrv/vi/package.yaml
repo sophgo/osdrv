@@ -85,6 +85,7 @@ build_config:
   - chip/cv190x/inc
   - ../include/common/uapi
   - ../include/common/kapi
+  - ../include/common/comm
   - ../include/chip/cv190x/uapi
   - ../include/chip/cv190x/kapi
 

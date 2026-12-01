@@ -14,6 +14,7 @@ struct vpss_drv_dev {
 	struct vpss_core core[VPSS_CORE_NUM];
 	struct vpss_device device[VPSS_DEVICE_NUM];
 	struct vpss_ctx ctx;
+	bool is_open;
 };
 
 

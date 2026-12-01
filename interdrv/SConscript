@@ -1,0 +1,47 @@
+import os
+from building import *
+
+cwd = GetCurrentDir()
+objs = []
+
+
+def osdrv_chip():
+    # chip/ sources are selected for the active SOC. This interdrv tree only
+    # ships cv190x and cv184x; fall back to cv190x when nothing matches.
+    if GetDepend('SOC_SERIES_CV184X'):
+        return 'cv184x'
+    return 'cv190x'
+
+
+if GetDepend('CVI_OSDRV_ENABLE'):
+    # Header search paths (include/, common uapi+kapi+comm, chip uapi+kapi)
+    # are NOT exported on the global CPPPATH anymore: cvi_osdrv and cvi_mpi
+    # both define PT_* / PIXEL_FORMAT_* style enumerators in their own header
+    # sets, and having both on the global path makes any file that includes
+    # both declare everything twice. Each driver sub-module adds the paths it
+    # needs to its own LOCAL_CPPPATH instead; cvi_mpi does the same via its
+    # uapi/ symlinks.
+
+    # Logging: the driver *_debug.h headers gate their TRACE_* macros on the
+    # literal CONFIG_LOG.  mk_rtconfig strips the CONFIG_ prefix, so .config
+    # cannot produce CONFIG_LOG directly; map the .config toggle
+    # CVI_OSDRV_LOG onto it here instead.  Only osdrv uses this symbol.
+    osdrv_defines = []
+    if GetDepend('CVI_OSDRV_LOG'):
+        osdrv_defines += ['CONFIG_LOG']
+    objs += DefineGroup('cvi_osdrv', [], depend=[''], CPPDEFINES=osdrv_defines)
+
+    # Traverse the driver modules. Each module ships a SConscript; osal ships
+    # an RT-Thread SConscript.rtt. Both are picked up by the same loop so osal
+    # is treated as just another module here.
+    for entry in os.listdir(cwd):
+        entry_path = os.path.join(cwd, entry)
+        if not os.path.isdir(entry_path):
+            continue
+        for name in ('SConscript', 'SConscript.rtt'):
+            sconscript = os.path.join(entry_path, name)
+            if os.path.isfile(sconscript):
+                objs.extend(SConscript(os.path.join(entry, name)))
+                break
+
+Return('objs')

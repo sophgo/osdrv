@@ -305,6 +305,28 @@ int base_ctrl_cache_flush(unsigned int cmd, void *arg, void *private_data)
 	return osal_ion_cache_flush(stCacheOp.addr_p, stCacheOp.addr_v, stCacheOp.size);
 }
 
+int base_ctrl_set_aov_mode(unsigned int cmd, void *arg, void *private_data)
+{
+	bool is_aov;
+
+	CHECK_IOCTL_CMD(cmd, bool);
+	if (osal_copy_from_user(&is_aov, (const void *)arg, sizeof(is_aov)))
+		return -1;
+
+	return base_set_aov_mode(private_data, is_aov);
+}
+
+int base_ctrl_get_aov_mode(unsigned int cmd, void *arg, void *private_data)
+{
+	bool is_aov = base_get_aov_mode(private_data);
+
+	CHECK_IOCTL_CMD(cmd, bool);
+	if (osal_copy_to_user((void *)arg, &is_aov, sizeof(is_aov)))
+		return -1;
+
+	return 0;
+}
+
 osal_ioctl_cmd base_ioctl_cmd[] = {
 	{.cmd = BASE_VB_CMD, .handler = base_ctrl_vb},
 	{.cmd = BASE_SET_BINDCFG, .handler = base_ctrl_set_bind_cfg},
@@ -313,6 +335,8 @@ osal_ioctl_cmd base_ioctl_cmd[] = {
 	{.cmd = BASE_ION_FREE, .handler = base_ctrl_ion_free},
 	{.cmd = BASE_CACHE_INVLD, .handler = base_ctrl_cache_invld},
 	{.cmd = BASE_CACHE_FLUSH, .handler = base_ctrl_cache_flush},
+	{.cmd = BASE_SET_AOV_MODE, .handler = base_ctrl_set_aov_mode},
+	{.cmd = BASE_GET_AOV_MODE, .handler = base_ctrl_get_aov_mode},
 
 };
 
