@@ -141,6 +141,14 @@ struct odma_sb_cfg {
 	__u8 sb_wr_ctrl_idx;
 };
 
+struct external_tile_cfg {
+	__u8 enable;
+	__u32 h_fac;
+	__u32 v_fac;
+	__u32 h_pos;
+	__u32 v_pos;
+};
+
 struct vpss_hal_chn_cfg {
 	__u32 pixelformat;
 	__u32 bytesperline[2];
@@ -162,6 +170,7 @@ struct vpss_hal_chn_cfg {
 	struct csc_cfg csc_cfg;
 	enum sc_flip_mode flip;
 	enum sc_scaling_coef sc_coef;
+	struct external_tile_cfg tile_cfg;
 };
 
 struct vpss_hal_grp_cfg {
@@ -175,6 +184,9 @@ struct vpss_hal_grp_cfg {
 	struct vip_frmsize src_size;
 	struct vip_rect crop;
 	struct csc_cfg csc_cfg;
+	__u8 cv84x6_fbd_pass;       /* CV84X6 FBD two-pass workaround: 0=single, 1=pass1, 2=pass2 */
+	__u64 cv84x6_fbd_pass1_bytes; /* CV84X6 FBD pass1 Y-plane bytes, pass2 odma Y addr offset */
+	struct vip_frmsize cv84x6_fbd_orig_size; /* CV84X6 FBD: original size W×H, used by _sc_ext_set_fbd (src_size is modified by pass1/2 to W/2×H/2) */
 };
 
 struct vpss_online_cb {
@@ -217,6 +229,29 @@ struct vpss_job {
 	struct list_head list;
 	u32 hw_duration;
 	struct work_struct job_work;
+#ifdef MEDIA_V3
+	/* CV84X6 FBD two-pass workaround: async pass1->pass2 in HAL layer.
+	 * Mirrors tile_mode/convert_to_bak pattern: schedule once, finish N passes. */
+	bool is_fbd_two_pass;   /* true if this job is a CV84X6 FBD two-pass job */
+	u8   fbd_cur_pass;      /* current pass: 0=none/done, 1=pass1, 2=pass2 */
+	u8   fbd_p2_tile_num;   /* number of pass2 tiles, 0/1 = no tile */
+	u8   fbd_p2_tile_cur;   /* index of the pass2 tile being processed */
+	u16  fbd_p2_tile_h;     /* rows per pass2 tile (last one takes the rest) */
+	struct {
+		struct vip_frmsize grp_src_size;
+		struct vip_rect    grp_crop;
+		struct vip_frmsize chn_src_size[VPSS_MAX_CHN_NUM];
+		struct vip_frmsize chn_dst_size[VPSS_MAX_CHN_NUM];
+		struct vip_rect    chn_crop[VPSS_MAX_CHN_NUM];
+		struct vip_rect    chn_dst_rect[VPSS_MAX_CHN_NUM];
+		u32 chn_bpl0[VPSS_MAX_CHN_NUM];
+		u32 chn_bpl1[VPSS_MAX_CHN_NUM];
+		u64 chn_addr0[VPSS_MAX_CHN_NUM];
+		u64 chn_addr1[VPSS_MAX_CHN_NUM];
+		u64 chn_addr2[VPSS_MAX_CHN_NUM];
+		u64 pass1_y_bytes;   /* pass1 Y-plane bytes; pass2 odma Y addr offset */
+	} fbd_bak;
+#endif
 };
 
 void vpss_irq_handler(struct vpss_core *vpss_dev);

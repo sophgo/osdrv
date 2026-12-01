@@ -12,6 +12,7 @@
 #include "vpss_hal.h"
 #include "vpss_debug.h"
 #include "vpss_platform.h"
+#include "scaler.h"
 #include "ion.h"
 #include "base_common.h"
 #include "base_cb.h"
@@ -295,6 +296,183 @@ static int job_convert_to_min_update(struct vpss_job *job, int dev_idx, u8 *chn_
 	return 0;
 }
 
+#ifdef MEDIA_V3
+/* ===== CV84X6 FBD two-pass workaround helpers =====
+ * Backup/restore/apply helpers, mirroring the convert_to_bak pattern:
+ * save original grp/chn cfg, then rewrite cfg for pass1 (YUV444 W/2xH/2)
+ * or pass2 (Y_ONLY W/2 x H*3/2, Y plane follows pass1).
+ */
+static void fbd_bak_save(struct vpss_job *job, const u8 *chn_idx, u8 chn_num)
+{
+	struct vpss_hw_cfg *cfg = &job->cfg;
+	u8 k;
+
+	job->fbd_bak.grp_src_size = cfg->grp_cfg.src_size;
+	job->fbd_bak.grp_crop     = cfg->grp_cfg.crop;
+
+	for (k = 0; k < chn_num; k++) {
+		u8 chn_id = chn_idx[k];
+		job->fbd_bak.chn_src_size[chn_id]  = cfg->chn_cfg[chn_id].src_size;
+		job->fbd_bak.chn_dst_size[chn_id]  = cfg->chn_cfg[chn_id].dst_size;
+		job->fbd_bak.chn_crop[chn_id]      = cfg->chn_cfg[chn_id].crop;
+		job->fbd_bak.chn_dst_rect[chn_id]  = cfg->chn_cfg[chn_id].dst_rect;
+		job->fbd_bak.chn_bpl0[chn_id]      = cfg->chn_cfg[chn_id].bytesperline[0];
+		job->fbd_bak.chn_bpl1[chn_id]      = cfg->chn_cfg[chn_id].bytesperline[1];
+		job->fbd_bak.chn_addr0[chn_id]     = cfg->chn_cfg[chn_id].addr[0];
+		job->fbd_bak.chn_addr1[chn_id]     = cfg->chn_cfg[chn_id].addr[1];
+		job->fbd_bak.chn_addr2[chn_id]     = cfg->chn_cfg[chn_id].addr[2];
+	}
+}
+
+static void fbd_bak_restore(struct vpss_job *job, const u8 *chn_idx, u8 chn_num)
+{
+	struct vpss_hw_cfg *cfg = &job->cfg;
+	u8 k;
+
+	cfg->grp_cfg.src_size = job->fbd_bak.grp_src_size;
+	cfg->grp_cfg.crop     = job->fbd_bak.grp_crop;
+
+	for (k = 0; k < chn_num; k++) {
+		u8 chn_id = chn_idx[k];
+		cfg->chn_cfg[chn_id].src_size        = job->fbd_bak.chn_src_size[chn_id];
+		cfg->chn_cfg[chn_id].dst_size        = job->fbd_bak.chn_dst_size[chn_id];
+		cfg->chn_cfg[chn_id].crop            = job->fbd_bak.chn_crop[chn_id];
+		cfg->chn_cfg[chn_id].dst_rect        = job->fbd_bak.chn_dst_rect[chn_id];
+		cfg->chn_cfg[chn_id].bytesperline[0] = job->fbd_bak.chn_bpl0[chn_id];
+		cfg->chn_cfg[chn_id].bytesperline[1] = job->fbd_bak.chn_bpl1[chn_id];
+		cfg->chn_cfg[chn_id].addr[0]         = job->fbd_bak.chn_addr0[chn_id];
+		cfg->chn_cfg[chn_id].addr[1]         = job->fbd_bak.chn_addr1[chn_id];
+		cfg->chn_cfg[chn_id].addr[2]         = job->fbd_bak.chn_addr2[chn_id];
+	}
+}
+
+/* pass1: YUV444(RGB_PLANAR), W/2 x H/2. Y@addr[0],U@addr[1],V@addr[2] -> user bm_image addrs */
+static void fbd_cfg_apply_pass1(struct vpss_job *job, const u8 *chn_idx, u8 chn_num)
+{
+	struct vpss_hw_cfg *cfg = &job->cfg;
+	int W = job->fbd_bak.grp_src_size.width;
+	int H = job->fbd_bak.grp_src_size.height;
+	u8 k;
+
+	cfg->grp_cfg.src_size.width  = W / 2;
+	cfg->grp_cfg.src_size.height = H / 2;
+	cfg->grp_cfg.crop.left       = 0;
+	cfg->grp_cfg.crop.top        = 0;
+	cfg->grp_cfg.crop.width      = W / 2;
+	cfg->grp_cfg.crop.height     = H / 2;
+
+	for (k = 0; k < chn_num; k++) {
+		u8 chn_id = chn_idx[k];
+		cfg->chn_cfg[chn_id].src_size.width   = W / 2;
+		cfg->chn_cfg[chn_id].src_size.height  = H / 2;
+		cfg->chn_cfg[chn_id].dst_size.width   = W / 2;
+		cfg->chn_cfg[chn_id].dst_size.height  = H / 2;
+		cfg->chn_cfg[chn_id].crop.left        = 0;
+		cfg->chn_cfg[chn_id].crop.top         = 0;
+		cfg->chn_cfg[chn_id].crop.width       = W / 2;
+		cfg->chn_cfg[chn_id].crop.height      = H / 2;
+		cfg->chn_cfg[chn_id].dst_rect.left    = 0;
+		cfg->chn_cfg[chn_id].dst_rect.top     = 0;
+		cfg->chn_cfg[chn_id].dst_rect.width   = W / 2;
+		cfg->chn_cfg[chn_id].dst_rect.height  = H / 2;
+		cfg->chn_cfg[chn_id].bytesperline[0]  = ALIGN(W / 2, 16);
+		cfg->chn_cfg[chn_id].bytesperline[1]  = ALIGN(W / 2, 16);
+	}
+
+	cfg->grp_cfg.cv84x6_fbd_pass1_bytes =
+		(__u64)ALIGN(W / 2, 16) * (__u64)(H / 2);
+	job->fbd_bak.pass1_y_bytes = cfg->grp_cfg.cv84x6_fbd_pass1_bytes;
+}
+
+/* pass2: Y_ONLY, W/2 x H*3/2. Y plane follows pass1 Y output. */
+static void fbd_cfg_apply_pass2(struct vpss_job *job, const u8 *chn_idx, u8 chn_num)
+{
+	struct vpss_hw_cfg *cfg = &job->cfg;
+	int W = job->fbd_bak.grp_src_size.width;
+	int H = job->fbd_bak.grp_src_size.height;
+	u64 pass1_bytes = job->fbd_bak.pass1_y_bytes;
+	u8 k;
+
+	cfg->grp_cfg.src_size.width  = W / 2;
+	cfg->grp_cfg.src_size.height = H * 3 / 2;
+	cfg->grp_cfg.crop.left       = 0;
+	cfg->grp_cfg.crop.top        = 0;
+	cfg->grp_cfg.crop.width      = W / 2;
+	cfg->grp_cfg.crop.height     = H * 3 / 2;
+
+	for (k = 0; k < chn_num; k++) {
+		u8 chn_id = chn_idx[k];
+		cfg->chn_cfg[chn_id].src_size.width   = W / 2;
+		cfg->chn_cfg[chn_id].src_size.height  = H * 3 / 2;
+		cfg->chn_cfg[chn_id].dst_size.width   = W / 2;
+		cfg->chn_cfg[chn_id].dst_size.height  = H * 3 / 2;
+		cfg->chn_cfg[chn_id].crop.left        = 0;
+		cfg->chn_cfg[chn_id].crop.top         = 0;
+		cfg->chn_cfg[chn_id].crop.width       = W / 2;
+		cfg->chn_cfg[chn_id].crop.height      = H * 3 / 2;
+		cfg->chn_cfg[chn_id].dst_rect.left    = 0;
+		cfg->chn_cfg[chn_id].dst_rect.top     = 0;
+		cfg->chn_cfg[chn_id].dst_rect.width   = W / 2;
+		cfg->chn_cfg[chn_id].dst_rect.height  = H * 3 / 2;
+		cfg->chn_cfg[chn_id].bytesperline[0]  = ALIGN(W / 2, 16);
+		cfg->chn_cfg[chn_id].bytesperline[1]  = 0;
+		/* Y plane follows pass1 Y */
+		cfg->chn_cfg[chn_id].addr[0]          = job->fbd_bak.chn_addr0[chn_id] + pass1_bytes;
+		cfg->chn_cfg[chn_id].addr[1]          = 0;
+		cfg->chn_cfg[chn_id].addr[2]          = 0;
+	}
+}
+
+/* rebuild chn_idx[] from cfg->chn_enable[] */
+static u8 fbd_rebuild_chn_idx(const struct vpss_hw_cfg *cfg, u8 *chn_idx)
+{
+	u8 i, j = 0;
+	for (i = 0; i < VPSS_MAX_CHN_NUM; i++)
+		if (cfg->chn_enable[i]) {
+			chn_idx[j] = i;
+			j++;
+		}
+	return j;
+}
+
+/* pass2 vertical tile plan. Call after fbd_cfg_apply_pass2(): grp src height is H*3/2.*/
+static void fbd_p2_tile_plan(struct vpss_job *job)
+{
+	u32 h2 = job->cfg.grp_cfg.src_size.height;
+	u32 num = DIV_ROUND_UP(h2, VPSS_HW_LIMIT_HEIGHT);
+
+	if (num <= 1) {
+		job->fbd_p2_tile_num = 1;
+		job->fbd_p2_tile_cur = 0;
+		job->fbd_p2_tile_h   = h2;
+		return;
+	}
+
+	job->fbd_p2_tile_num = num;
+	job->fbd_p2_tile_cur = 0;
+	/* keep tile height even, the last tile takes the remaining rows */
+	job->fbd_p2_tile_h   = ALIGN(DIV_ROUND_UP(h2, num), 2);
+
+	TRACE_VPSS(DBG_DEBUG, "Grp(%d) fbd pass2 tile: h2(%d) num(%d) tile_h(%d)\n",
+		job->grp_id, h2, job->fbd_p2_tile_num, job->fbd_p2_tile_h);
+}
+
+/* configure pass2 tile @tile_idx on one vpss core. Only VPSS is touched, FBD is not. */
+static void fbd_p2_tile_apply_core(struct vpss_job *job, u8 core_idx, u8 tile_idx)
+{
+	u32 h2 = job->cfg.grp_cfg.src_size.height;
+	u32 y_off = (u32)tile_idx * job->fbd_p2_tile_h;
+	u32 h = job->fbd_p2_tile_h;
+
+	if (y_off + h > h2)
+		h = h2 - y_off;
+
+	if (!sclr_cv84x6_fbd_pass2_tile(core_idx, y_off, h))
+		TRACE_VPSS(DBG_ERR, "Grp(%d) core(%d) fbd pass2 tile(%d) cfg err.\n",
+			job->grp_id, core_idx, tile_idx);
+}
+#endif /* MEDIA_V3 */
+
 static int job_try_schedule(struct vpss_job *job)
 {
 	u8 i, chn_id, j = 0;
@@ -338,6 +516,35 @@ static int job_try_schedule(struct vpss_job *job)
 		job_convert_to_min_update(job, dev_idx, chn_idx);
 	}
 
+#ifdef MEDIA_V3
+	/* ===== CV84X6 FBD two-pass workaround init =====
+	 * Mirror tile_mode pattern: detect two-pass here, drive pass1->pass2
+	 * asynchronously from vpss_job_finish. Offline only.
+	 * Original src_size.width/height is restored between passes via fbd_bak. */
+	job->fbd_p2_tile_num = 0;
+	job->fbd_p2_tile_cur = 0;
+	job->fbd_p2_tile_h   = 0;
+	if (is_fbd && !job->is_online &&
+	    cfg->grp_cfg.cv84x6_fbd_pass == 0) {
+		int W = cfg->grp_cfg.src_size.width;
+		int H = cfg->grp_cfg.src_size.height;
+
+		job->is_fbd_two_pass = true;
+		job->fbd_cur_pass    = 1;
+
+		/* record original size for _sc_ext_set_fbd / img_update */
+		cfg->grp_cfg.cv84x6_fbd_orig_size.width  = W;
+		cfg->grp_cfg.cv84x6_fbd_orig_size.height = H;
+
+		/* backup original grp/chn cfg, then rewrite for pass1 */
+		fbd_bak_save(job, chn_idx, chn_num);
+		fbd_cfg_apply_pass1(job, chn_idx, chn_num);
+		cfg->grp_cfg.cv84x6_fbd_pass = 1;
+	} else {
+		job->is_fbd_two_pass = false;
+	}
+#endif
+
 	if ((cfg->grp_cfg.crop.width > VPSS_HW_LIMIT_WIDTH) ||
 		job->online_param.is_tile) {
 		job->is_tile = true;
@@ -378,14 +585,21 @@ static int job_try_schedule(struct vpss_job *job)
 		if (vpss_dev->vpss_cores[i].clk_vpss)
 			clk_enable(vpss_dev->vpss_cores[i].clk_vpss);
 
-		if (is_fbd)
-			img_reset(dev_idx);
+		//if (is_fbd)
+			//img_reset(dev_idx);
+
+#ifdef MEDIA_V3
+		/* CV84X6 FBD two-pass: set active for the whole job (pass1+pass2).
+		 * Mark pass1 on every inst. */
+		sclr_cv84x6_fbd_set_active(i, job->is_fbd_two_pass);
+		sclr_cv84x6_fbd_set_pass1(i, job->is_fbd_two_pass);
+#endif
 
 		if (i == dev_idx)
 			img_update(i, true, &cfg->grp_cfg);
 		else
 			img_update(i, false, &cfg->grp_cfg); //use dma share
-		sc_update(i, &cfg->chn_cfg[chn_id]);
+		sc_update(i, &cfg->chn_cfg[chn_id], &cfg->grp_cfg);
 
 		if (job->is_tile) {
 			out_l_end = job->is_online ? job->online_param.l_out.end :
@@ -736,6 +950,22 @@ int vpss_hal_remove_job(struct vpss_job *job)
 		if (count == 0) {
 			if(!job->cfg.grp_cfg.bm_scene) // cvi sence
 				TRACE_VPSS(DBG_ERR, "Grp(%d) Wait timeout, HW hang.\n", job->grp_id);
+#ifdef MEDIA_V3
+			/* CV84X6 FBD two-pass: clear active/pass1 state on timeout. */
+			if (job->is_fbd_two_pass) {
+				for (i = 0; i < VPSS_MAX; i++) {
+					if (!(job->vpss_dev_mask & BIT(i)))
+						continue;
+					sclr_cv84x6_fbd_set_active(i, false);
+					sclr_cv84x6_fbd_set_pass1(i, false);
+				}
+				job->is_fbd_two_pass = false;
+				job->fbd_cur_pass = 0;
+				job->fbd_p2_tile_num = 0;
+				job->fbd_p2_tile_cur = 0;
+				job->fbd_p2_tile_h = 0;
+			}
+#endif
 			for (i = 0; i < VPSS_MAX; i++) {
 				if (!(job->vpss_dev_mask & BIT(i)))
 					continue;
@@ -1016,7 +1246,7 @@ static int vpss_job_restart(struct vpss_job *job){
 			img_update(i, true, &cfg->grp_cfg);
 		else
 			img_update(i, false, &cfg->grp_cfg); //use dma share
-		sc_update(i, &cfg->chn_cfg[chn_id]);
+		sc_update(i, &cfg->chn_cfg[chn_id], &cfg->grp_cfg);
 
 		if (job->is_tile) {
 			vpss_dev->vpss_cores[i].tile_mode = sclr_tile_cal_size(i,
@@ -1108,6 +1338,121 @@ static void vpss_job_finish(struct vpss_job *job)
 		spin_unlock_irqrestore(&job->lock, flags_job);
 		return;
 	}
+
+#ifdef MEDIA_V3
+	/* ===== CV84X6 FBD two-pass: pass1 done -> switch to pass2 =====
+	 * Mirrors the tile_mode right-tile / v-tile restart block below:
+	 * reconfigure HW for pass2 and kick img_start without job_cb.
+	 * Locking: we hold job->lock; vpss_dev->lock is taken for HW reconfig
+	 *          (same nested order as vpss_job_restart). */
+	if (job->is_fbd_two_pass && job->fbd_cur_pass == 1) {
+		u8 chn_idx_fbd[VPSS_MAX_CHN_NUM];
+		u8 chn_num_fbd = fbd_rebuild_chn_idx(&job->cfg, chn_idx_fbd);
+		struct vpss_hw_cfg *cfg = &job->cfg;
+		u8 fbd_i, fbd_chn_id;
+		unsigned long flags_dev;
+
+		job->fbd_cur_pass = 2;
+
+		/* restore original cfg then rewrite for pass2 (W/2 x H*3/2, Y_ONLY) */
+		fbd_bak_restore(job, chn_idx_fbd, chn_num_fbd);
+		fbd_cfg_apply_pass2(job, chn_idx_fbd, chn_num_fbd);
+		cfg->grp_cfg.cv84x6_fbd_pass = 2;
+		/* pass2 height (H*3/2) may exceed VPSS_HW_LIMIT_HEIGHT: plan vertical tiles */
+		fbd_p2_tile_plan(job);
+
+		spin_lock_irqsave(&vpss_dev->lock, flags_dev);
+		for (fbd_i = 0; fbd_i < VPSS_MAX; fbd_i++) {
+			if (!(job->vpss_dev_mask & BIT(fbd_i)))
+				continue;
+			fbd_chn_id = dev->vpss_cores[fbd_i].map_chn;
+			if (fbd_chn_id >= VPSS_MAX_CHN_NUM) {
+				TRACE_VPSS(DBG_ERR, "fbd pass2 map_chn(%d) err.\n", fbd_chn_id);
+				continue;
+			}
+			img_update(fbd_i, (fbd_i == job->dev_idx_start), &cfg->grp_cfg);
+			sc_update(fbd_i, &cfg->chn_cfg[fbd_chn_id], &cfg->grp_cfg);
+			/* pass2 does not use FBD decode path */
+			sclr_fbd_set_enable(fbd_i, false);
+			/* pass2 reuses pass1's HW output state: must NOT reset.*/
+			sclr_cv84x6_fbd_set_pass1(fbd_i, false);
+			top_update(fbd_i, (fbd_i != (job->dev_idx_start + cfg->chn_num - 1)),
+			           cfg->grp_cfg.fbd_enable);
+			/* tile 0: override the full-height img/sc/odma cfg written above,
+			 * must be done before the first trig. */
+			if (job->fbd_p2_tile_num > 1)
+				fbd_p2_tile_apply_core(job, fbd_i, 0);
+			atomic_set(&dev->vpss_cores[fbd_i].state, VIP_RUNNING);
+			dev->vpss_cores[fbd_i].start_cnt++;
+			ktime_get_ts64(&dev->vpss_cores[fbd_i].ts_start);
+#ifdef MEDIA_V3
+			dev->vpss_cores[fbd_i].sysc_cap_st_val = sclr_get_srsc_cap_value(12);
+#endif
+		}
+		spin_unlock_irqrestore(&vpss_dev->lock, flags_dev);
+
+		atomic_set(&job->job_state, JOB_WORKING);
+		img_start(job->dev_idx_start, job->cfg.chn_num);
+		spin_unlock_irqrestore(&job->lock, flags_job);
+		return;
+	}
+
+	/* CV84X6 FBD two-pass: pass2 done -> cleanup, then fall through to finish */
+	if (job->is_fbd_two_pass && job->fbd_cur_pass == 2) {
+		u8 chn_idx_fbd[VPSS_MAX_CHN_NUM];
+		u8 chn_num_fbd;
+
+		/* pass2 tile: trig VPSS again for the next tile. Keep active state and
+		 * the fbd_bak cfg, do not reset, do not trig FBD. Cleanup only after
+		 * the last tile. */
+		if ((job->fbd_p2_tile_cur + 1) < job->fbd_p2_tile_num) {
+			u8 fbd_i;
+			unsigned long flags_dev;
+
+			job->fbd_p2_tile_cur++;
+			TRACE_VPSS(DBG_DEBUG, "Grp(%d) fbd pass2 tile %d/%d\n",
+				job->grp_id, job->fbd_p2_tile_cur + 1, job->fbd_p2_tile_num);
+
+			spin_lock_irqsave(&vpss_dev->lock, flags_dev);
+			for (fbd_i = 0; fbd_i < VPSS_MAX; fbd_i++) {
+				if (!(job->vpss_dev_mask & BIT(fbd_i)))
+					continue;
+				fbd_p2_tile_apply_core(job, fbd_i, job->fbd_p2_tile_cur);
+				atomic_set(&dev->vpss_cores[fbd_i].state, VIP_RUNNING);
+				dev->vpss_cores[fbd_i].start_cnt++;
+				ktime_get_ts64(&dev->vpss_cores[fbd_i].ts_start);
+				dev->vpss_cores[fbd_i].sysc_cap_st_val = sclr_get_srsc_cap_value(12);
+			}
+			spin_unlock_irqrestore(&vpss_dev->lock, flags_dev);
+
+			atomic_set(&job->job_state, JOB_WORKING);
+			img_start(job->dev_idx_start, job->cfg.chn_num);
+			spin_unlock_irqrestore(&job->lock, flags_job);
+			return;
+		}
+
+		job->fbd_p2_tile_num = 0;
+		job->fbd_p2_tile_cur = 0;
+		job->fbd_p2_tile_h = 0;
+		/* Clear active/pass1 on every core that took part in this FBD job. */
+		{
+			int fbd_i;
+			for (fbd_i = 0; fbd_i < VPSS_MAX; fbd_i++) {
+				if (!(job->vpss_dev_mask & BIT(fbd_i)))
+					continue;
+				sclr_cv84x6_fbd_set_active(fbd_i, false);
+				sclr_cv84x6_fbd_set_pass1(fbd_i, false);
+			}
+		}
+		/* restore original cfg so the job completes with consistent state */
+		chn_num_fbd = fbd_rebuild_chn_idx(&job->cfg, chn_idx_fbd);
+		fbd_bak_restore(job, chn_idx_fbd, chn_num_fbd);
+		job->cfg.grp_cfg.cv84x6_fbd_pass = 0;
+		job->is_fbd_two_pass = false;
+		job->fbd_cur_pass = 0;
+		/* fall through to normal finish */
+	}
+#endif
 
 	if ((job->is_v_tile) && (job->tile_mode & SCL_V_TILE_BOTH)) {
 		job->tile_mode &= ~(SCL_TILE_DOWN);

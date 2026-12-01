@@ -10,7 +10,7 @@ struct vpss_cmdq_buf {
 };
 
 void img_update(u8 dev_idx, bool is_master, const struct vpss_hal_grp_cfg *grp_cfg);
-void sc_update(u8 dev_idx, const struct vpss_hal_chn_cfg *chn_cfg);
+void sc_update(u8 dev_idx, const struct vpss_hal_chn_cfg *chn_cfg, const struct vpss_hal_grp_cfg *grp_cfg);
 void top_update(u8 dev_idx, bool is_share, bool fbd_enable);
 void img_start(u8 dev_idx, u8 chn_num);
 void img_reset(u8 dev_idx);

@@ -689,6 +689,7 @@ struct sclr_scale_cfg {
 	bool mir_enable  : 1;
 	bool tile_enable : 1;
 	bool v_tile_enable : 1;
+	bool external_tile_enable : 1;
 };
 
 struct sclr_scale_2tap_cfg {
@@ -927,6 +928,12 @@ void sclr_engine_cmdq(u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
 void sclr_clr_cmdq(u8 inst);
 int sclr_set_fbd(u8 inst, struct sclr_fbd_cfg *cfg, bool is_update);
 struct sclr_fbd_cfg *sclr_fbd_get_cfg(u8 inst);
+void sclr_fbd_set_enable(u8 inst, bool enable);
+void sclr_cv84x6_fbd_set_active(u8 inst, bool active);
+bool sclr_cv84x6_fbd_get_active(u8 inst);
+void sclr_cv84x6_fbd_set_pass1(u8 inst, bool pass1);
+bool sclr_cv84x6_fbd_get_pass1(u8 inst);
+bool sclr_cv84x6_fbd_pass2_tile(u8 inst, u16 y_off, u16 h);
 struct sclr_csc_matrix *sclr_get_csc_mtrx(enum sclr_csc csc);
 
 u8 sclr_tile_cal_size(u8 inst, u16 out_l_end);

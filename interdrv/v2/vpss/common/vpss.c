@@ -36,6 +36,8 @@
 /*******************************************************
  *  MACRO definition
  ******************************************************/
+#define EXTERNAL_TILE_SCENE  0xA5
+
 #ifndef FPGA_PORTING
 #define IDLE_TIMEOUT_MS      10000
 #define EOF_WAIT_TIMEOUT_MS  1000
@@ -4417,6 +4419,13 @@ signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
 	chn_hw_cfg->src_size.height = grp_hw_cfg->crop.height;
 	chn_hw_cfg->dst_size.width = vpss_cfg->chn_frm_cfg.video_frame.video_frame.width;
 	chn_hw_cfg->dst_size.height = vpss_cfg->chn_frm_cfg.video_frame.video_frame.height;
+	chn_hw_cfg->tile_cfg.enable = (vpss_cfg->grp_csc_cfg.scene == EXTERNAL_TILE_SCENE);
+	if (chn_hw_cfg->tile_cfg.enable) {
+		chn_hw_cfg->tile_cfg.h_fac = (__u32)vpss_cfg->grp_csc_cfg.proc_amp[0];
+		chn_hw_cfg->tile_cfg.v_fac = (__u32)vpss_cfg->grp_csc_cfg.proc_amp[1];
+		chn_hw_cfg->tile_cfg.h_pos = (__u32)vpss_cfg->grp_csc_cfg.proc_amp[2];
+		chn_hw_cfg->tile_cfg.v_pos = (__u32)vpss_cfg->grp_csc_cfg.proc_amp[3];
+	}
 
 	if (vpss_cfg->chn_attr.chn_attr.flip && vpss_cfg->chn_attr.chn_attr.mirror)
 		chn_hw_cfg->flip = SC_FLIP_HVFLIP;
@@ -4458,6 +4467,12 @@ signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
 	}
 
 	down(&g_vpss_core_sem);
+
+#ifdef MEDIA_V3
+	if (grp_hw_cfg->fbd_enable) {
+		grp_hw_cfg->cv84x6_fbd_pass = 0;
+	}
+#endif
 
 	if (vpss_hal_direct_schedule(job))
 		vpss_hal_push_job(job);
