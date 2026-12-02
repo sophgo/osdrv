@@ -77,10 +77,6 @@ int vcodec_is_locked(void);
 int coda9_vpu_adapter_init(void);
 int coda9_vpu_adapter_prepare_vdi(void);
 int coda9_vpu_adapter_deinit(void);
-int coda9_vpu_adapter_suspend(void);
-int coda9_vpu_adapter_resume(void);
-int coda9_deassert_vpu_reset(void);
-void coda9_cache_bitcode(const Uint16 *code, Uint32 size_in_word);
 
 /* Dump the complete VPU/fabric state before BIT_RUN_COMMAND is written. */
 void coda9_diag_dump_pre_run_registers(const char *tag);

@@ -124,9 +124,6 @@ int coda9_enc_dev_ioctl(void *handle, int op, void *arg);
 int coda9_enc_dev_set_serial_frame_mode(void *handle, bool enable);
 bool coda9_enc_dev_has_delivered_stream(void *handle);
 int coda9_enc_adapter_capture_ready_stream(void *handle);
-int coda9_enc_adapter_suspend(void);
-int coda9_enc_adapter_resume(void);
-bool coda9_enc_adapter_bitcode_ready(void);
 
 extern const struct venc_dev_api coda9_enc_api;
 

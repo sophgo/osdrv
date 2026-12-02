@@ -11,7 +11,6 @@
 
 #include "vpu_debug.h"
 #include "vpu_manager.h"
-#include "vc_clk_bundle.h"
 #include "osal.h"
 
 #define MHZ			(1000 * 1000)
@@ -113,10 +112,6 @@ struct vpu_dev {
 	struct sbm_dev  sbm_ctx;
 	osal_clk *vpu_clk;
 	osal_clk *vpu_apb_clk;
-	/* Role-based clock bundle (bus/core/apb); chip glue fills the roles.
-	 * vpu_clk/vpu_apb_clk remain as legacy aliases for code that only
-	 * needs the main/apb pair - the bundle is authoritative. */
-	struct vc_clk_bundle clk_bundle;
 
 	osal_task  *work_job;
 	osal_wait  work_wait;
@@ -299,15 +294,11 @@ struct vpu_manager {
 	struct osal_list_head instance_list;
 	u32 instance_count;
 
-	/*
-	 * Clock domain model (see vc_clk_bundle.h): every vpu_dev carries a
-	 * role-based bundle; shared clocks (clk_axi_video_codec and, on this
-	 * chip, clk_vc_src0) are listed in BOTH the venc and jpu bundles, and
-	 * the CCF enable count aggregates them.  The manager keeps no
-	 * refcount and no PM snapshot of its own - PM force-gates each
-	 * bundle that is on (vpu_pm_gate_domain) and restores it on resume.
-	 */
-	bool domain_gated;
+	/* Spinlock for combined clock operations */
+	osal_spinlock combo_clk_spin_lock;
+	osal_atomic combo_clk_ref;
+	osal_clk *combo_axi_clk;
+	osal_clk *combo_apb_clk;
 };
 
 /*
@@ -413,6 +404,8 @@ int vpu_clk_set_rate(struct vpu_clk_info *clk_info);
 int vpu_remove_driver(struct vpu_manager *manager, int i);
 void vc_start_smb(int is_jpg);
 int venc_sbm_irq(struct vpu_dev *vpu);
+int vpu_combo_clk_enable(struct vpu_manager *manager);
+int vpu_combo_clk_disable(struct vpu_manager *manager);
 #ifndef __KERNEL__
 static inline void set_bit(int nr, volatile unsigned long *addr)
 {
@@ -661,8 +654,4 @@ void poll_wake_sbm_waitting(void);
 u8 *os_phys_to_virt_and_flush(u64 start_addr, u32 len);
 int vpu_save_overflow_stream(struct stream_overflow_s *rs, u32 len, u64 start_addr);
 void vpu_dev_suspend(struct vpu_manager *manager);
-int vpu_dev_suspend_strict(struct vpu_manager *manager);
-/* PM domain gate over the per-device bundles (see struct vpu_manager). */
-int vpu_pm_gate_domain(struct vpu_manager *manager);
-int vpu_pm_ungate_domain(struct vpu_manager *manager);
 #endif

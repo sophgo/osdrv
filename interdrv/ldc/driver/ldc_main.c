@@ -296,7 +296,7 @@ static osal_platform_driver ldc_driver = {
 	.resource_count = ARRAY_SIZE(ldc_resource_table),
 };
 
-osal_module_platform_driver(ldc_driver, 5);
+osal_module_platform_driver(ldc_driver);
 OSAL_MODULE_DESCRIPTION("Soph SoC LDC driver");
 OSAL_MODULE_LICENSE("GPL");
 

@@ -53,48 +53,39 @@ const osal_resource vc_resource_table[] = {
 		.flags = OSAL_IORESOURCE_IRQ,
 	},
 	{
-		.name  = "clk_axi_video_codec",
-		.start = 0x03002008,
-		.end   = 8,
-		.flags = OSAL_IORESOURCE_CLK,
-	},
-	{
-		.name  = "clk_vc_src0",
-		.start = 0x03002008,
-		.end   = 9,
-		.flags = OSAL_IORESOURCE_CLK,
-	},
-	{
-		.name  = "clk_vc_src1",
-		.start = 0x0300200c,
-		.end   = 28,
-		.flags = OSAL_IORESOURCE_CLK,
-	},
-	{
-		/* JPEG core gate, REG_CLK_EN_2 bit 12 (matches linux
-		 * clk-cv190x.c CV190X_CLK_JPEG).  The JPEG register file
-		 * sits behind it; dev_jpu_probe() treats it as mandatory. */
-		.name  = "clk_jpeg",
-		.start = 0x03002008,
-		.end   = 12,
-		.flags = OSAL_IORESOURCE_CLK,
-	},
-	{
-		.name  = "clk_h264c",
-		.start = 0x03002008,
-		.end   = 10,
-		.flags = OSAL_IORESOURCE_CLK,
-	},
-	{
-		.name  = "clk_apb_h264c",
-		.start = 0x03002008,
+		.name  = "reg_vc_clk_video_axi_en",
+		.start = 0x030020e8,
 		.end   = 14,
 		.flags = OSAL_IORESOURCE_CLK,
 	},
 	{
-		.name  = "clk_apb_jpeg",
-		.start = 0x03002008,
-		.end   = 13,
+		.name  = "reg_vc_clk_vc_src0_en",
+		.start = 0x030020e8,
+		.end   = 15,
+		.flags = OSAL_IORESOURCE_CLK,
+	},
+	{
+		.name  = "reg_vc_clk_vc_src1_en",
+		.start = 0x030020e8,
+		.end   = 16,
+		.flags = OSAL_IORESOURCE_CLK,
+	},
+	{
+		.name  = "reg_clk_apb_en_vcsys",
+		.start = 0x030020f0,
+		.end   = 31,
+		.flags = OSAL_IORESOURCE_CLK,
+	},
+	{
+		.name  = "reg_clk_apb_en_ve",
+		.start = 0x030020f4,
+		.end   = 0,
+		.flags = OSAL_IORESOURCE_CLK,
+	},
+	{
+		.name  = "reg_clk_apb_en_jpeg",
+		.start = 0x030020f4,
+		.end   = 1,
 		.flags = OSAL_IORESOURCE_CLK,
 	},
 };

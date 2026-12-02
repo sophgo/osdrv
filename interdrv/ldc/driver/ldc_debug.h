@@ -3,16 +3,13 @@
 
 #include "osal.h"
 
-/* Debug levels are always visible so driver code referencing them (e.g.
- * ldc_log_lv = DBG_WARN) compiles whether or not logging (CONFIG_LOG) is on. */
+#ifdef CONFIG_LOG
+extern u32 ldc_log_lv;
 #define DBG_ERR        1   /* error conditions                     */
 #define DBG_WARN       2   /* warning conditions                   */
 #define DBG_NOTICE     3   /* normal but significant condition     */
 #define DBG_INFO       4   /* informational                        */
 #define DBG_DEBUG      5   /* debug-level messages                 */
-
-#ifdef CONFIG_LOG
-extern u32 ldc_log_lv;
 
 #if defined(__KERNEL__)
 #include <linux/debugfs.h>
@@ -52,15 +49,6 @@ extern u32 ldc_log_lv;
 		} \
 	} while (0)
 #endif /* CONFIG_LOG_TO_DMESG */
-
-#elif defined(CONFIG_KERNEL_RTT)
-#include <rtthread.h>
-#define TRACE_LDC(level, fmt, ...) \
-	do { \
-		if (level <= ldc_log_lv) { \
-			rt_kprintf("[%u]%s:%d(): " fmt, (unsigned int)rt_tick_get_millisecond(), __func__, __LINE__, ##__VA_ARGS__); \
-		} \
-	} while (0)
 
 #else
 #define TRACE_LDC(level, fmt, ...) do {} while (0)

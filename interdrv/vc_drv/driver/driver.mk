@@ -29,7 +29,6 @@ VC_DRV_SOURCE = $(COMMON_PATH)/rc_kernel/rc_kernel.c \
 			$(DRIVER_PATH)/vdec.c \
 			$(DRIVER_PATH)/vpu_manager/vpu_manager.c \
 			$(DRIVER_PATH)/vpu_manager/vpu_common.c \
-			$(DRIVER_PATH)/vpu_manager/vc_clk_bundle.c \
 			$(DRIVER_PATH)/vpu_manager/vepu.c \
 			$(DRIVER_PATH)/vpu_manager/jpu.c
 
@@ -71,6 +70,7 @@ CODA9_INC := -I$(PWD)/$(CODA9_PATH)/ \
 		-I$(PWD)/$(CODA9_PATH)/rcKernel/ \
 		-I$(PWD)/$(CODA9_PATH)/rcKernel/cvi_float_point/ \
 		-I$(PWD)/$(CODA9_PATH)/vdi/ \
+		-I$(PWD)/$(CODA9_PATH)/vdi/linux/ \
 		-I$(PWD)/$(CODA9_PATH)/vdi/driver/ \
 		-I$(PWD)/$(CODA9_PATH)/vpuapi/ \
 		-I$(PWD)/$(CODA9_PATH)/vpuapi/coda9/ \
@@ -100,8 +100,8 @@ CODA9_SOURCES = $(CODA9_PATH)/coda9_enc_adapter.c \
 		$(CODA9_PATH)/sample/helper/yuv/yuvAddrfeeder.c \
 		$(CODA9_PATH)/sample/helper/bitstream/bitstreamreader.c \
 		$(CODA9_PATH)/vdi/vdi.c \
-		$(CODA9_PATH)/vdi/vdi_osal.c \
-		$(CODA9_PATH)/vdi/osal_sys_ion_shim.c \
+		$(CODA9_PATH)/vdi/linux/vdi_osal.c \
+		$(CODA9_PATH)/vdi/linux/osal_sys_ion_shim.c \
 		$(CODA9_PATH)/vdi/mm.c \
 		$(CODA9_PATH)/vpuapi/vpuapi.c \
 		$(CODA9_PATH)/vpuapi/vpuapifunc.c \

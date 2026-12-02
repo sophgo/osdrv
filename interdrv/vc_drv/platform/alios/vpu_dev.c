@@ -55,6 +55,8 @@ extern osal_semaphore g_venc_sem_arry[VENC_MAX_CHN_NUM];
 extern osal_semaphore g_vdec_sem_arry[VDEC_MAX_CHN_NUM];
 struct vc_drv_device {
 	void *vpu_manager;
+	osal_clk *vpu_axi_clk;
+	osal_clk *vpu_combo_apb_clk;
 };
 
 static struct vc_drv_device g_vc_drv = {0};
@@ -83,19 +85,20 @@ struct dev_info *dev_venc_probe(void)
 		return NULL;
 
 	io_info->clk = osal_platform_get_clk_byname(g_vc_pdev,
-						"clk_vc_src0");
+						"reg_vc_clk_vc_src0_en");
 	io_info->vpu_apb_clk = osal_platform_get_clk_byname(g_vc_pdev,
-						"clk_apb_h264c");
-	if (!io_info->clk || !io_info->vpu_apb_clk)
+						"reg_clk_apb_en_ve");
+	if (!io_info->clk || !io_info->vpu_apb_clk) {
+		if (io_info->vpu_apb_clk) {
+			osal_clk_put(NULL, io_info->vpu_apb_clk);
+			io_info->vpu_apb_clk = NULL;
+		}
+		if (io_info->clk) {
+			osal_clk_put(NULL, io_info->clk);
+			io_info->clk = NULL;
+		}
 		return NULL;
-	/* CODA9 core clock, private to the venc node (optional in older
-	 * resource tables; vc_clk_bundle_add skips NULL). */
-	io_info->h264c_clk = osal_platform_get_clk_byname(g_vc_pdev,
-						"clk_h264c");
-	/* Shared domain on cv190x: same bus clock as the jpu node; the CCF
-	 * (alios osal_clk) enable count aggregates the two handles. */
-	io_info->combo_axi_clk = osal_platform_get_clk_byname(g_vc_pdev,
-						"clk_axi_video_codec");
+	}
 	return io_info;
 }
 #ifdef BKE_JPU_ENABLE
@@ -113,23 +116,20 @@ static struct dev_info *dev_jpu_probe(void)
 	if (!io_info->reg_base || io_info->vpu_irq < 0)
 		return NULL;
 	io_info->clk = osal_platform_get_clk_byname(g_vc_pdev,
-						"clk_vc_src1");
+						"reg_vc_clk_vc_src1_en");
 	io_info->vpu_apb_clk = osal_platform_get_clk_byname(g_vc_pdev,
-						"clk_apb_jpeg");
-	if (!io_info->clk || !io_info->vpu_apb_clk)
+						"reg_clk_apb_en_jpeg");
+	if (!io_info->clk || !io_info->vpu_apb_clk) {
+		if (io_info->vpu_apb_clk) {
+			osal_clk_put(NULL, io_info->vpu_apb_clk);
+			io_info->vpu_apb_clk = NULL;
+		}
+		if (io_info->clk) {
+			osal_clk_put(NULL, io_info->clk);
+			io_info->clk = NULL;
+		}
 		return NULL;
-	/* Shared domain on cv190x: same axi + src0 as the venc node. */
-	io_info->combo_axi_clk = osal_platform_get_clk_byname(g_vc_pdev,
-						"clk_axi_video_codec");
-	io_info->shared_src0_clk = osal_platform_get_clk_byname(g_vc_pdev,
-						"clk_vc_src0");
-	/* JPEG core gate (clk_jpeg).  Mandatory on cv190x once the VC clocks
-	 * are no longer CLK_IS_CRITICAL: the JPEG register file sits behind
-	 * this gate. */
-	io_info->jpeg_clk = osal_platform_get_clk_byname(g_vc_pdev,
-						"clk_jpeg");
-	if (!io_info->jpeg_clk)
-		return NULL;
+	}
 	return io_info;
 }
 #endif
@@ -194,13 +194,8 @@ int vpu_dev_register(void) {
 		ret = -1;
 		goto fail;
 	}
-	/*
-	 * Shared clocks travel inside dev_info (combo_axi_clk /
-	 * shared_src0_clk, filled in dev_venc_probe / dev_jpu_probe above);
-	 * the osal_clk enable count arbitrates the physical gate, so the
-	 * manager no longer takes them as parameters.
-	 */
-	ret = vpu_manager_init(vpu_io_info, jpu_io_info);
+	ret = vpu_manager_init(vpu_io_info, jpu_io_info, g_vc_drv.vpu_axi_clk, g_vc_drv.vpu_combo_apb_clk);
+	g_vpu_manager_inited = 1;
 	if (ret) {
 		VC_DEV_LOG("vpu_manager_init failed: %d\n", ret);
 		goto fail;
@@ -261,21 +256,8 @@ fail:
 	return ret;
 }
 
-/* Release one clock handle; osal_clk_put only frees this driver's handle
- * (the shared clk_item stays registered in osal_clk), so order does not
- * matter.  Guard against NULL to avoid osal_log noise on partial probes. */
-static void vc_clk_handle_put(osal_clk **clk)
-{
-	if (clk && *clk) {
-		osal_clk_put(NULL, *clk);
-		*clk = NULL;
-	}
-}
-
 void vpu_dev_unregister(void)
 {
-	int i;
-
 	if (!g_vpu_svr_init && !g_vpu_manager_inited && !g_drv_venc_inited &&
 	    !g_vdec_drv_inited && !g_venc_sem_count && !g_vdec_sem_count)
 		return;
@@ -294,24 +276,21 @@ void vpu_dev_unregister(void)
 	}
 	g_vpu_svr_init = 0;
 
-	/* Release every clock handle taken in dev_venc_probe / dev_jpu_probe;
-	 * NULL them to keep unregister idempotent across remove/probe cycles. */
-	if (g_jpu_io_info) {
-		vc_clk_handle_put(&g_jpu_io_info->clk);
-		vc_clk_handle_put(&g_jpu_io_info->vpu_apb_clk);
-		vc_clk_handle_put(&g_jpu_io_info->combo_axi_clk);
-		vc_clk_handle_put(&g_jpu_io_info->shared_src0_clk);
-		vc_clk_handle_put(&g_jpu_io_info->jpeg_clk);
+	if (g_jpu_io_info && g_jpu_io_info->vpu_apb_clk) {
+		osal_clk_put(NULL, g_jpu_io_info->vpu_apb_clk);
+		g_jpu_io_info->vpu_apb_clk = NULL;
 	}
-	if (g_vepu_io_info) {
-		vc_clk_handle_put(&g_vepu_io_info->clk);
-		vc_clk_handle_put(&g_vepu_io_info->vpu_apb_clk);
-		vc_clk_handle_put(&g_vepu_io_info->combo_axi_clk);
-		vc_clk_handle_put(&g_vepu_io_info->h264c_clk);
+	if (g_jpu_io_info && g_jpu_io_info->clk) {
+		osal_clk_put(NULL, g_jpu_io_info->clk);
+		g_jpu_io_info->clk = NULL;
 	}
-
-	for (i = 0; i < VENC_MAX_CHN_NUM; i++) {
-		osal_sem_destroy(&g_venc_sem_arry[i]);
+	if (g_vepu_io_info && g_vepu_io_info->vpu_apb_clk) {
+		osal_clk_put(NULL, g_vepu_io_info->vpu_apb_clk);
+		g_vepu_io_info->vpu_apb_clk = NULL;
+	}
+	if (g_vepu_io_info && g_vepu_io_info->clk) {
+		osal_clk_put(NULL, g_vepu_io_info->clk);
+		g_vepu_io_info->clk = NULL;
 	}
 
 	while (g_venc_sem_count > 0)
@@ -514,9 +493,34 @@ static int vc_probe(osal_platform_device *pdev)
 	VC_DEV_LOG("%s:%d(): +\n", __func__, __LINE__);
 	osal_memset(&g_vc_drv, 0, sizeof(struct vc_drv_device));
 	g_vc_pdev = pdev;
+	g_vc_drv.vpu_axi_clk = osal_platform_get_clk_byname(pdev,
+						"reg_vc_clk_video_axi_en");
+	g_vc_drv.vpu_combo_apb_clk = osal_platform_get_clk_byname(pdev,
+						"reg_clk_apb_en_vcsys");
+	if (!g_vc_drv.vpu_axi_clk || !g_vc_drv.vpu_combo_apb_clk) {
+		VC_DEV_LOG("%s:%d(): missing combo clock axi=%p apb=%p\n",
+			__func__, __LINE__, g_vc_drv.vpu_axi_clk,
+			g_vc_drv.vpu_combo_apb_clk);
+		if (g_vc_drv.vpu_axi_clk)
+			osal_clk_put(NULL, g_vc_drv.vpu_axi_clk);
+		if (g_vc_drv.vpu_combo_apb_clk)
+			osal_clk_put(NULL, g_vc_drv.vpu_combo_apb_clk);
+		g_vc_drv.vpu_axi_clk = NULL;
+		g_vc_drv.vpu_combo_apb_clk = NULL;
+		g_vc_pdev = NULL;
+		return -1;
+	}
+	osal_clk_prepare(g_vc_drv.vpu_axi_clk);
+	osal_clk_prepare(g_vc_drv.vpu_combo_apb_clk);
 
 	ret = vpu_dev_register();
 	if (ret) {
+		osal_clk_unprepare(g_vc_drv.vpu_axi_clk);
+		osal_clk_unprepare(g_vc_drv.vpu_combo_apb_clk);
+		osal_clk_put(NULL, g_vc_drv.vpu_axi_clk);
+		osal_clk_put(NULL, g_vc_drv.vpu_combo_apb_clk);
+		g_vc_drv.vpu_axi_clk = NULL;
+		g_vc_drv.vpu_combo_apb_clk = NULL;
 		g_vc_pdev = NULL;
 		return ret;
 	}
@@ -527,11 +531,17 @@ static int vc_probe(osal_platform_device *pdev)
 	ret = venc_drv_register_cb((void *)&g_vc_drv);
 	if (ret != 0) {
 		VC_DEV_LOG("venc callback registration failed: %d\n", ret);
-		/* vpu_dev_unregister() already releases every clock handle
-		 * taken in dev_venc_probe / dev_jpu_probe, so nothing else
-		 * needs undoing here (unlike the Linux path, this port keeps
-		 * no extra clocks in struct vc_drv_device). */
 		vpu_dev_unregister();
+		if (g_vc_drv.vpu_axi_clk) {
+			osal_clk_unprepare(g_vc_drv.vpu_axi_clk);
+			osal_clk_put(NULL, g_vc_drv.vpu_axi_clk);
+			g_vc_drv.vpu_axi_clk = NULL;
+		}
+		if (g_vc_drv.vpu_combo_apb_clk) {
+			osal_clk_unprepare(g_vc_drv.vpu_combo_apb_clk);
+			osal_clk_put(NULL, g_vc_drv.vpu_combo_apb_clk);
+			g_vc_drv.vpu_combo_apb_clk = NULL;
+		}
 		g_vc_pdev = NULL;
 		return ret;
 	}
@@ -543,6 +553,16 @@ static int vc_probe(osal_platform_device *pdev)
 static int vc_remove(osal_platform_device *pdev)
 {
 	vpu_dev_unregister();
+	if (g_vc_drv.vpu_axi_clk) {
+		osal_clk_unprepare(g_vc_drv.vpu_axi_clk);
+		osal_clk_put(NULL, g_vc_drv.vpu_axi_clk);
+		g_vc_drv.vpu_axi_clk = NULL;
+	}
+	if (g_vc_drv.vpu_combo_apb_clk) {
+		osal_clk_unprepare(g_vc_drv.vpu_combo_apb_clk);
+		osal_clk_put(NULL, g_vc_drv.vpu_combo_apb_clk);
+		g_vc_drv.vpu_combo_apb_clk = NULL;
+	}
 	g_vc_pdev = NULL;
 	return 0;
 }
@@ -556,7 +576,7 @@ static osal_platform_driver vc_driver = {
 	.resource_count = ARRAY_SIZE(vc_resource_table),
 };
 
-osal_module_platform_driver(vc_driver, 5);
+osal_module_platform_driver(vc_driver);
 
 void vc_seq_puts(void *file, const char *s) {
 	printf(s);

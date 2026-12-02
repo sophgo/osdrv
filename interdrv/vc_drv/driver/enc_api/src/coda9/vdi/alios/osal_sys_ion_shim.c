@@ -10,8 +10,11 @@ int sys_ion_alloc_nofd(u64 *p_paddr, void **pp_vaddr,
 
 int sys_ion_free_nofd(u64 phy_addr)
 {
-	int ret = osal_ion_free((unsigned long)phy_addr);
+	int ret;
 
+	/* osal_ion_free() returns the released byte count on success, while the
+	 * Coda VDI interface uses the conventional zero-success return value. */
+	ret = osal_ion_free((unsigned long)phy_addr);
 	return ret < 0 ? ret : 0;
 }
 

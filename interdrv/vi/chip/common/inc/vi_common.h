@@ -62,17 +62,6 @@ enum vi_msg_pri {
 				pr_info("%s:%d(): " fmt, __func__, __LINE__, ## arg); \
 		} \
 	} while (0)
-#elif defined(CONFIG_KERNEL_RTT)
-#include <rtthread.h>
-
-#define vi_pr(level, fmt, ...) \
-	do { \
-		if (level <= vi_log_lv) { \
-			rt_kprintf("[%u]%s:%d(): " fmt, \
-				(unsigned int)rt_tick_get_millisecond(), \
-				__func__, __LINE__, ##__VA_ARGS__); \
-		} \
-	} while (0)
 #elif defined(CONFIG_KERNEL_RHINO)
 #include <debug/dbg.h>
 #include "dmesg.h"

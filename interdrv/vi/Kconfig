@@ -1,6 +1,0 @@
-config CVI_OSDRV_VI_ENABLE
-    bool "Build vi driver (video input)"
-    depends on CVI_OSDRV_ENABLE
-    default y
-    help
-      Build the OSDRV vi (video input) kernel driver.

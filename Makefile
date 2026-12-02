@@ -50,17 +50,11 @@ SUBDIRS += $(shell find ./extdrv -maxdepth 1 -mindepth 1 -type d ! -name ".*" | 
 exclude_dirs = ./interdrv/include
 SUBDIRS := $(filter-out $(exclude_dirs), $(SUBDIRS))
 
-
-# UAPI headers are provided via a symlink to the parent SDK's media/include.
-# The build cannot proceed if the symlink target is missing (broken link).
-UAPI_LINK = $(INTERDRV_PATH)/include/common/uapi
-COMM_LINK = $(INTERDRV_PATH)/include/common/comm
-DEF_LINK = $(INTERDRV_PATH)/include/chip/$(CHIP_ARCH_L)/uapi/defines.h
-
+MEDIA_INCLUDE_DIR = $(BUILD_DIR)/media/include
 
 # prepare ko list
 ifeq ($(CONFIG_DUAL_OS), y)
-KO_LIST = osal base vc_drv
+KO_LIST = osal base ipcm vc_drv
 else
 KO_LIST = osal base sys cif snsr_i2c vi vpss rgn ldc vc_drv
 endif
@@ -86,19 +80,10 @@ export ARCH=$(patsubst "%",%,$(CONFIG_ARCH))
 all: prepare $(KO_LIST) $(OTHERS)
 
 prepare:
-	@if [ ! -e "$(UAPI_LINK)" ]; then \
-		echo "[ERROR] UAPI headers not found: '$(UAPI_LINK)' does not exist or is a broken symlink."; \
-		exit 1; \
-	fi
-	@if [ ! -e "$(COMM_LINK)" ]; then \
-		echo "[ERROR] COMM headers not found: '$(COMM_LINK)' does not exist or is a broken symlink."; \
-		exit 1; \
-	fi
-	@if [ ! -e "$(DEF_LINK)" ]; then \
-		echo "[ERROR] defines.h headers not found: '$(DEF_LINK)' does not exist or is a broken symlink."; \
-		exit 1; \
-	fi
 	@mkdir -p $(INSTALL_DIR)/3rd
+	@cp -f $(MEDIA_INCLUDE_DIR)/internal/osdrv_uapi/* $(INTERDRV_PATH)/include/common/uapi/
+	@cp -f $(MEDIA_INCLUDE_DIR)/internal/comm/* $(INTERDRV_PATH)/include/common/uapi/
+	@cp -f $(MEDIA_INCLUDE_DIR)/release/cvi_defines.h $(INTERDRV_PATH)/include/chip/$(CHIP_ARCH_L)/uapi/defines.h
 
 # osdrv/interdrv
 osal:
@@ -152,4 +137,6 @@ cp_ext_tp:
 
 clean:
 	@for subdir in $(SUBDIRS); do echo $$subdir; cd $$subdir && $(MAKE) OS_TYPE=LINUX clean && cd $(CUR_DIR); done
+	@rm -f $(INTERDRV_PATH)/include/common/uapi/*.h
+	@rm -f $(INTERDRV_PATH)/include/chip/$(CHIP_ARCH_L)/uapi/defines.h
 

@@ -15,9 +15,6 @@
 #include "drv_venc.h"
 #ifdef ENABLE_CODA988_ENC
 #include "coda9_enc_adapter.h"
-/* coda9_vpu_bridge.h is NOT included here: its REG_TYPE enum and
- * struct clk_ctrl_info clash with hal_lite_mmu.h / vdi.h definitions.
- * All PM entry points come from coda9_enc_adapter.h. */
 #endif
 
 extern unsigned int venc_log_lv;
@@ -41,6 +38,60 @@ static const struct of_device_id cvi_vc_drv_match_table[] = {
 
 static DEFINE_SPINLOCK(vc_spinlock);
 MODULE_DEVICE_TABLE(of, cvi_vc_drv_match_table);
+
+static int vc_drv_pin_prepared_clk(struct device *dev, osal_clk *clk,
+				   const char *name, bool *pinned)
+{
+	int ret;
+
+	if (!clk || !clk->clk)
+		return -EINVAL;
+
+	ret = clk_enable((struct clk *)clk->clk);
+	if (ret) {
+		dev_err(dev, "failed to keep %s enabled: %d\n", name, ret);
+		return ret;
+	}
+
+	*pinned = true;
+	dev_info(dev, "Palladium clock %s pinned on\n", name);
+	return 0;
+}
+
+static void vc_drv_unpin_clk(osal_clk *clk, bool *pinned)
+{
+	if (!*pinned)
+		return;
+
+	clk_disable((struct clk *)clk->clk);
+	*pinned = false;
+}
+
+static void vc_drv_release_clocks(osal_platform_device *pdev,
+				  struct vc_drv_device *vdev)
+{
+	vc_drv_unpin_clk(vdev->vpu_combo_apb_clk,
+			 &vdev->vpu_combo_apb_clk_pinned);
+	vc_drv_unpin_clk(vdev->vpu_axi_clk, &vdev->vpu_axi_clk_pinned);
+
+	if (vdev->vpu_combo_apb_clk_prepared) {
+		osal_clk_unprepare(vdev->vpu_combo_apb_clk);
+		vdev->vpu_combo_apb_clk_prepared = false;
+	}
+	if (vdev->vpu_axi_clk_prepared) {
+		osal_clk_unprepare(vdev->vpu_axi_clk);
+		vdev->vpu_axi_clk_prepared = false;
+	}
+
+	if (vdev->vpu_combo_apb_clk) {
+		osal_platform_put_clk(pdev, vdev->vpu_combo_apb_clk);
+		vdev->vpu_combo_apb_clk = NULL;
+	}
+	if (vdev->vpu_axi_clk) {
+		osal_platform_put_clk(pdev, vdev->vpu_axi_clk);
+		vdev->vpu_axi_clk = NULL;
+	}
+}
 
 module_param(venc_log_lv, uint, 0644);
 MODULE_PARM_DESC(venc_log_lv,
@@ -1777,10 +1828,6 @@ static long _vc_drv_vdec_ioctl(struct file *filp, u_int cmd, u_long arg)
 }
 #endif
 extern int drv_venc_get_left_streamframes(int ve_chn);
-extern int reset_sbm(int clr_all);
-extern int sbm_combo_clk_enable(void);
-extern int sbm_combo_clk_disable(void);
-extern int drv_venc_sbm_quiesce_for_suspend(void);
 int vdec_get_output_frame_count(vdec_chn vd_chn);
 
 static unsigned int _vc_drv_poll(struct file *filp,
@@ -2104,6 +2151,8 @@ static int vc_drv_plat_probe(osal_platform_device *osal_pdev)
 
 	vdev->dev = dev;
 	osal_platform_set_drvdata(osal_pdev, vdev);
+	vdev->keep_vpu_clocks_on = of_property_read_bool(dev->of_node,
+							"cvitek,keep-vpu-clocks-on");
 	ret = _vc_drv_register_cdev(vdev);
 	if (ret < 0) {
 		pr_err("_vc_drv_register_cdev fail\n");
@@ -2112,10 +2161,58 @@ static int vc_drv_plat_probe(osal_platform_device *osal_pdev)
 	}
 	pr_info("VC_DRV_TRACE: _vc_drv_register_cdev ok, proceeding\n");
 
+	vdev->vpu_axi_clk = osal_platform_get_clk_byname(osal_pdev,
+								"clk_axi_video_codec");
+	if (!vdev->vpu_axi_clk)
+		pr_info("can't get vpu axi clk\n");
+
+	if (vdev->vpu_axi_clk) {
+		ret = clk_prepare((struct clk *)vdev->vpu_axi_clk->clk);
+		if (ret) {
+			pr_err("failed to prepare AXI_VIDEO_CODEC clock: %d\n", ret);
+			goto fail_clocks;
+		}
+		vdev->vpu_axi_clk_prepared = true;
+	}
+
+	vdev->vpu_combo_apb_clk = osal_platform_get_clk_byname(osal_pdev,
+									"clk_apb_h264c");
+	if (!vdev->vpu_combo_apb_clk)
+		pr_info("can't get vpu combo apb clk\n");
+
+	if (vdev->vpu_combo_apb_clk) {
+		ret = clk_prepare((struct clk *)vdev->vpu_combo_apb_clk->clk);
+		if (ret) {
+			pr_err("failed to prepare CFG_REG_VC clock: %d\n", ret);
+			goto fail_clocks;
+		}
+		vdev->vpu_combo_apb_clk_prepared = true;
+	}
+
+	if (vdev->keep_vpu_clocks_on) {
+		if (!vdev->vpu_axi_clk || !vdev->vpu_combo_apb_clk) {
+			pr_err("Palladium requires AXI_VIDEO_CODEC and CFG_REG_VC clocks\n");
+			ret = -ENODEV;
+			goto fail_clocks;
+		}
+
+		ret = vc_drv_pin_prepared_clk(dev, vdev->vpu_axi_clk,
+					      "clk_axi_video_codec",
+					      &vdev->vpu_axi_clk_pinned);
+		if (ret)
+			goto fail_clocks;
+		ret = vc_drv_pin_prepared_clk(dev,
+					      vdev->vpu_combo_apb_clk,
+					      "clk_apb_h264c(CFG_REG_VC)",
+					      &vdev->vpu_combo_apb_clk_pinned);
+		if (ret)
+			goto fail_clocks;
+	}
+
 	ret = vpu_dev_register(osal_pdev);
 	if (ret) {
 		pr_err("vpu_dev_register fail\n");
-		goto fail;
+		goto fail_clocks;
 	}
 
 	ret = drv_venc_init();
@@ -2130,6 +2227,8 @@ static int vc_drv_plat_probe(osal_platform_device *osal_pdev)
 	codecinst_proc_init(dev);
 	venc_drv_register_cb(vdev);
 	return ret;
+fail_clocks:
+	vc_drv_release_clocks(osal_pdev, vdev);
 fail:
 	osal_platform_set_drvdata(osal_pdev, NULL);
 	return ret;
@@ -2183,7 +2282,11 @@ static int vc_drv_plat_remove(osal_platform_device *osal_pdev)
 #endif
 	//vdec_drv_deinit();
 	vpu_dev_unregister();
+
+	vc_drv_release_clocks(osal_pdev, vdev);
+
 	osal_platform_set_drvdata(osal_pdev, NULL);
+
 	venc_proc_deinit();
 	h264e_proc_deinit();
 	jpege_proc_deinit();
@@ -2198,96 +2301,15 @@ static int vc_drv_plat_remove(osal_platform_device *osal_pdev)
 
 static int _vc_drv_suspend(void *private_data)
 {
-	int ret;
-
-	/*
-	 * Order matters:
-	 *  1. gate all VENC channels (new sends rejected with BUSY),
-	 *  2. pause the SBM worker and wait for its ack (no new coda9 command),
-	 *  3. strict drain of the job queues (jpeg); -EBUSY aborts suspend,
-	 *  4. quiesce the SBM with clocks held (mask all SBM irq sources +
-	 *     clear half-pushed frame state) - hardware must be idle here,
-	 *     resetting under an in-flight frame wedges the core,
-	 *  5. quiesce coda9 BIT core + invalidate its clock-state cache,
-	 *  6. snapshot + force-gate the whole VC clock domain.
-	 * Any failure must roll the steps above back so encoding can continue.
-	 */
 	(void)private_data;
-
-	ret = drv_venc_set_chn_suspend();
-	if (ret)
-		return ret;
-
-	ret = drv_venc_sbm_pause_for_suspend(3000);
-	if (ret)
-		goto err_resume_sbm;
-
-	ret = vpu_manager_suspend_strict();
-	if (ret)
-		goto err_resume_sbm;
-
-	/* All hardware idle.  Quiesce the SBM with the venc bundle held;
-	 * this also masks every SBM irq source, so no pending/late IRQ can
-	 * hit unclocked SBM registers after the power-domain gate. */
-	pr_info("VC_DRV_PM: sbm quiesce in\n");
-	ret = drv_venc_sbm_quiesce_for_suspend();
-	pr_info("VC_DRV_PM: sbm quiesce out (%d)\n", ret);
-	if (ret)
-		goto err_resume_sbm;
-	
-#ifdef ENABLE_CODA988_ENC
-	ret = coda9_enc_adapter_suspend();
-	if (ret)
-		goto err_resume_sbm;
-#endif
-	ret = vpu_manager_power_domain_suspend();
-
-	if (ret)
-		goto err_resume_coda9;
-
-	pr_info("VC_DRV_PM: suspend done\n");
-	
+	drv_venc_set_chn_suspend();
+	vpu_manager_suspend();
 	return 0;
-err_resume_coda9:
-#ifdef ENABLE_CODA988_ENC
-	coda9_enc_adapter_resume();
-#endif
-err_resume_sbm:
-	drv_venc_sbm_resume_from_suspend();
-	drv_venc_set_chn_resume();
-	pr_err("VC_DRV_PM: suspend failed, rolled back (%d)\n", ret);
-	return ret;
 }
-
 static int _vc_drv_resume(void *private_data)
 {
-	int ret;
-
-	/*
-	 * Reverse of suspend:
-	 *  1. restore the clock domain from the suspend snapshot,
-	 *  2. coda9: re-deassert resets, redo fabric init, re-download fw,
-	 *  3. un-pause the SBM worker, reprogram SBM regs, re-enable IRQ,
-	 *  4. release the channel state gate (channels continue; channels
-	 *     that were open must be re-started by userspace to get new
-	 *     coda9 instances - the old ones died with the firmware).
-	 */
 	(void)private_data;
-	ret = vpu_manager_power_domain_resume();
-	if (ret)
-		pr_err("VC_DRV_PM: power domain resume failed (%d)\n", ret);
-
-#ifdef ENABLE_CODA988_ENC
-	ret = coda9_enc_adapter_resume();
-	if (ret)
-		pr_err("VC_DRV_PM: coda9 resume failed (%d), H264 encode will not work until channels are recreated\n",
-			ret);
-#endif
-
-	drv_venc_sbm_resume_from_suspend();
 	drv_venc_set_chn_resume();
-
-	pr_info("VC_DRV_PM: resume done\n");
 	return 0;
 }
 
@@ -2308,4 +2330,4 @@ MODULE_AUTHOR("vc sdk driver.");
 MODULE_DESCRIPTION("vc sdk driver");
 MODULE_LICENSE("GPL");
 
-osal_module_platform_driver(vc_plat_driver, 5);
+osal_module_platform_driver(vc_plat_driver);

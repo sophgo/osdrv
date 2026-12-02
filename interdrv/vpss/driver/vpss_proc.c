@@ -13,142 +13,142 @@ static void _pix_fmt_to_string(pixel_format_e pix_fmt, char *str, int len)
 {
 	switch (pix_fmt) {
 	case PIXEL_FORMAT_RGB_888:
-		osal_strncpy(str, "RGB_888", len);
+		strncpy(str, "RGB_888", len);
 		break;
 	case PIXEL_FORMAT_BGR_888:
-		osal_strncpy(str, "BGR_888", len);
+		strncpy(str, "BGR_888", len);
 		break;
 	case PIXEL_FORMAT_RGB_888_PLANAR:
-		osal_strncpy(str, "RGB_888_PLANAR", len);
+		strncpy(str, "RGB_888_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_BGR_888_PLANAR:
-		osal_strncpy(str, "BGR_888_PLANAR", len);
+		strncpy(str, "BGR_888_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_ARGB_1555:
-		osal_strncpy(str, "ARGB_1555", len);
+		strncpy(str, "ARGB_1555", len);
 		break;
 	case PIXEL_FORMAT_ARGB_4444:
-		osal_strncpy(str, "ARGB_4444", len);
+		strncpy(str, "ARGB_4444", len);
 		break;
 	case PIXEL_FORMAT_ARGB_8888:
-		osal_strncpy(str, "ARGB_8888", len);
+		strncpy(str, "ARGB_8888", len);
 		break;
 	case PIXEL_FORMAT_RGB_BAYER_8BPP:
-		osal_strncpy(str, "RGB_BAYER_8BPP", len);
+		strncpy(str, "RGB_BAYER_8BPP", len);
 		break;
 	case PIXEL_FORMAT_RGB_BAYER_10BPP:
-		osal_strncpy(str, "RGB_BAYER_10BPP", len);
+		strncpy(str, "RGB_BAYER_10BPP", len);
 		break;
 	case PIXEL_FORMAT_RGB_BAYER_12BPP:
-		osal_strncpy(str, "RGB_BAYER_12BPP", len);
+		strncpy(str, "RGB_BAYER_12BPP", len);
 		break;
 	case PIXEL_FORMAT_RGB_BAYER_14BPP:
-		osal_strncpy(str, "RGB_BAYER_14BPP", len);
+		strncpy(str, "RGB_BAYER_14BPP", len);
 		break;
 	case PIXEL_FORMAT_RGB_BAYER_16BPP:
-		osal_strncpy(str, "RGB_BAYER_16BPP", len);
+		strncpy(str, "RGB_BAYER_16BPP", len);
 		break;
 	case PIXEL_FORMAT_YUV_PLANAR_422:
-		osal_strncpy(str, "YUV_PLANAR_422", len);
+		strncpy(str, "YUV_PLANAR_422", len);
 		break;
 	case PIXEL_FORMAT_YUV_PLANAR_420:
-		osal_strncpy(str, "YUV_PLANAR_420", len);
+		strncpy(str, "YUV_PLANAR_420", len);
 		break;
 	case PIXEL_FORMAT_YUV_PLANAR_444:
-		osal_strncpy(str, "YUV_PLANAR_444", len);
+		strncpy(str, "YUV_PLANAR_444", len);
 		break;
 	case PIXEL_FORMAT_YUV_400:
-		osal_strncpy(str, "YUV_400", len);
+		strncpy(str, "YUV_400", len);
 		break;
 	case PIXEL_FORMAT_HSV_888:
-		osal_strncpy(str, "HSV_888", len);
+		strncpy(str, "HSV_888", len);
 		break;
 	case PIXEL_FORMAT_HSV_888_PLANAR:
-		osal_strncpy(str, "HSV_888_PLANAR", len);
+		strncpy(str, "HSV_888_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_NV12:
-		osal_strncpy(str, "NV12", len);
+		strncpy(str, "NV12", len);
 		break;
 	case PIXEL_FORMAT_NV21:
-		osal_strncpy(str, "NV21", len);
+		strncpy(str, "NV21", len);
 		break;
 	case PIXEL_FORMAT_NV16:
-		osal_strncpy(str, "NV16", len);
+		strncpy(str, "NV16", len);
 		break;
 	case PIXEL_FORMAT_NV61:
-		osal_strncpy(str, "NV61", len);
+		strncpy(str, "NV61", len);
 		break;
 	case PIXEL_FORMAT_YUYV:
-		osal_strncpy(str, "YUYV", len);
+		strncpy(str, "YUYV", len);
 		break;
 	case PIXEL_FORMAT_UYVY:
-		osal_strncpy(str, "UYVY", len);
+		strncpy(str, "UYVY", len);
 		break;
 	case PIXEL_FORMAT_YVYU:
-		osal_strncpy(str, "YVYU", len);
+		strncpy(str, "YVYU", len);
 		break;
 	case PIXEL_FORMAT_VYUY:
-		osal_strncpy(str, "VYUY", len);
+		strncpy(str, "VYUY", len);
 		break;
 	case PIXEL_FORMAT_YUV_444:
-		osal_strncpy(str, "YUV_444", len);
+		strncpy(str, "YUV_444", len);
 		break;
 	case PIXEL_FORMAT_FP32_C1:
-		osal_strncpy(str, "FP32_C1", len);
+		strncpy(str, "FP32_C1", len);
 		break;
 	case PIXEL_FORMAT_FP32_C3_PLANAR:
-		osal_strncpy(str, "FP32_C3_PLANAR", len);
+		strncpy(str, "FP32_C3_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_INT32_C1:
-		osal_strncpy(str, "INT32_C1", len);
+		strncpy(str, "INT32_C1", len);
 		break;
 	case PIXEL_FORMAT_INT32_C3_PLANAR:
-		osal_strncpy(str, "INT32_C3_PLANAR", len);
+		strncpy(str, "INT32_C3_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_UINT32_C1:
-		osal_strncpy(str, "UINT32_C1", len);
+		strncpy(str, "UINT32_C1", len);
 		break;
 	case PIXEL_FORMAT_UINT32_C3_PLANAR:
-		osal_strncpy(str, "UINT32_C3_PLANAR", len);
+		strncpy(str, "UINT32_C3_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_FP16_C1:
-		osal_strncpy(str, "FP16_C1", len);
+		strncpy(str, "FP16_C1", len);
 		break;
 	case PIXEL_FORMAT_FP16_C3_PLANAR:
-		osal_strncpy(str, "FP16_C3_PLANAR", len);
+		strncpy(str, "FP16_C3_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_BF16_C1:
-		osal_strncpy(str, "BF16_C1", len);
+		strncpy(str, "BF16_C1", len);
 		break;
 	case PIXEL_FORMAT_BF16_C3_PLANAR:
-		osal_strncpy(str, "BF16_C3_PLANAR", len);
+		strncpy(str, "BF16_C3_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_INT16_C1:
-		osal_strncpy(str, "INT16_C1", len);
+		strncpy(str, "INT16_C1", len);
 		break;
 	case PIXEL_FORMAT_INT16_C3_PLANAR:
-		osal_strncpy(str, "INT16_C3_PLANAR", len);
+		strncpy(str, "INT16_C3_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_UINT16_C1:
-		osal_strncpy(str, "UINT16_C1", len);
+		strncpy(str, "UINT16_C1", len);
 		break;
 	case PIXEL_FORMAT_UINT16_C3_PLANAR:
-		osal_strncpy(str, "UINT16_C3_PLANAR", len);
+		strncpy(str, "UINT16_C3_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_INT8_C1:
-		osal_strncpy(str, "INT8_C1", len);
+		strncpy(str, "INT8_C1", len);
 		break;
 	case PIXEL_FORMAT_INT8_C3_PLANAR:
-		osal_strncpy(str, "INT8_C3_PLANAR", len);
+		strncpy(str, "INT8_C3_PLANAR", len);
 		break;
 	case PIXEL_FORMAT_UINT8_C1:
-		osal_strncpy(str, "UINT8_C1", len);
+		strncpy(str, "UINT8_C1", len);
 		break;
 	case PIXEL_FORMAT_UINT8_C3_PLANAR:
-		osal_strncpy(str, "UINT8_C3_PLANAR", len);
+		strncpy(str, "UINT8_C3_PLANAR", len);
 		break;
 	default:
-		osal_strncpy(str, "Unknown Fmt", len);
+		strncpy(str, "Unknown Fmt", len);
 		break;
 	}
 }
@@ -223,14 +223,14 @@ static int vpss_proc_read(osal_proc_entry *entry)
 				osal_memset(c, 0, sizeof(c));
 				chn_ctx = &ctx->grp_ctx[i]->chn_ctxs[j];
 				if (chn_ctx->chn_attr.aspect_ratio.mode == ASPECT_RATIO_NONE)
-					osal_strncpy(c, "NONE", sizeof(c));
+					strncpy(c, "NONE", sizeof(c));
 				else if (chn_ctx->chn_attr.aspect_ratio.mode == ASPECT_RATIO_AUTO)
-					osal_strncpy(c, "AUTO", sizeof(c));
+					strncpy(c, "AUTO", sizeof(c));
 				else if (chn_ctx->chn_attr.aspect_ratio.mode
 						== ASPECT_RATIO_MANUAL)
-					osal_strncpy(c, "MANUAL", sizeof(c));
+					strncpy(c, "MANUAL", sizeof(c));
 				else
-					osal_strncpy(c, "Invalid", sizeof(c));
+					strncpy(c, "Invalid", sizeof(c));
 
 				if (chn_ctx->chn_attr.aspect_ratio.mode == ASPECT_RATIO_MANUAL) {
 					x = chn_ctx->chn_attr.aspect_ratio.video_rect.x;
@@ -356,15 +356,15 @@ static int vpss_proc_read(osal_proc_entry *entry)
 				osal_memset(c, 0, sizeof(c));
 				chn_ctx = &ctx->grp_ctx[i]->chn_ctxs[j];
 				if (chn_ctx->rotation == ROTATION_0)
-					osal_strncpy(c, "0", sizeof(c));
+					strncpy(c, "0", sizeof(c));
 				else if (chn_ctx->rotation == ROTATION_90)
-					osal_strncpy(c, "90", sizeof(c));
+					strncpy(c, "90", sizeof(c));
 				else if (chn_ctx->rotation == ROTATION_180)
-					osal_strncpy(c, "180", sizeof(c));
+					strncpy(c, "180", sizeof(c));
 				else if (chn_ctx->rotation == ROTATION_270)
-					osal_strncpy(c, "270", sizeof(c));
+					strncpy(c, "270", sizeof(c));
 				else
-					osal_strncpy(c, "Invalid", sizeof(c));
+					strncpy(c, "Invalid", sizeof(c));
 
 				osal_seq_printf(entry->seqfile, "%8s%2d%8s%2d%10s\n", "#", i, "#", j, c);
 			}
@@ -423,11 +423,11 @@ static int vpss_proc_read(osal_proc_entry *entry)
 
 		osal_memset(c, 0, sizeof(c));
 		if (state == VPSS_DEVICE_IDLE)
-			osal_strncpy(c, "Idle", sizeof(c));
+			strncpy(c, "Idle", sizeof(c));
 		else if (state == VPSS_DEVICE_RUNNING)
-			osal_strncpy(c, "Running", sizeof(c));
+			strncpy(c, "Running", sizeof(c));
 		else if (state == VPSS_DEVICE_END)
-			osal_strncpy(c, "End", sizeof(c));
+			strncpy(c, "End", sizeof(c));
 
 		osal_seq_printf(entry->seqfile, "%8s%2d%10s%10s%10d%10d%10d\n",
 			"#", i,
@@ -448,11 +448,11 @@ static int vpss_proc_read(osal_proc_entry *entry)
 
 		osal_memset(c, 0, sizeof(c));
 		if (core_state == VPSS_IDLE)
-			osal_strncpy(c, "Idle", sizeof(c));
+			strncpy(c, "Idle", sizeof(c));
 		else if (core_state == VPSS_RUNNING)
-			osal_strncpy(c, "Running", sizeof(c));
+			strncpy(c, "Running", sizeof(c));
 		else if (core_state == VPSS_END)
-			osal_strncpy(c, "End", sizeof(c));
+			strncpy(c, "End", sizeof(c));
 
 		osal_seq_printf(entry->seqfile, "%8s%2d%12d%10s%10s%10d%10d%15d%15d\n",
 			"#", i,

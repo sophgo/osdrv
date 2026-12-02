@@ -28,7 +28,7 @@
  * the userspace unit test compiles this file directly.
  */
 #include "vi_tile_ops.h"
-#if defined(__KERNEL__) || defined(CONFIG_KERNEL_RHINO) || defined(CONFIG_KERNEL_RTT)
+#if defined(__KERNEL__) || defined(CONFIG_KERNEL_RHINO)
 #include "vi_common.h"   /* vi_pr / VI_DBG (kernel) */
 #endif
 

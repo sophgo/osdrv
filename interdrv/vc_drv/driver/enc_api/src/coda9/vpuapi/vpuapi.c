@@ -1409,19 +1409,14 @@ RetCode VPU_SleepWake(Uint32 coreIdx, int iSleepWake)
 //---- VPU_SLEEP/WAKE EX
 RetCode VPU_SleepWake_EX(Uint32 coreIdx, int iSleepWake)
 {
-	/* Every caller comes through CoreSleepWake() with the vcodec mutex
-	 * held and the clocks already enabled by EnterVcodecLock.  The old
-	 * SetClockGate(TRUE/FALSE) bracket here was actually a no-op: the
-	 * skip-guard `if (!on && (inst || !vdi_lock_check()))` evaluates
-	 * vdi_lock_check()==0 (locked) so !0 is true and the FALSE leg always
-	 * early-returns in a locked context; the TRUE leg is a cached skip
-	 * because clock_state is already 1.  Removed for clarity only -- the
-	 * clock bracket belongs to Enter/LeaveVcodecLock, which call
-	 * vdi_set_clock_gate() directly.  The real per-frame-gating hazard is
-	 * the hardirq's raw MMIO while the bundle is gated; that is defended
-	 * by the g_coda9_clks_on mirror in coda9_vpu_bridge.c. */
-	return ProductVpuSleepWake_EX(coreIdx, iSleepWake, s_pusBitCode[coreIdx],
-				      s_bitCodeSize[coreIdx]);
+	RetCode ret;
+
+	SetClockGate(coreIdx, TRUE);
+	ret = ProductVpuSleepWake_EX(coreIdx, iSleepWake, s_pusBitCode[coreIdx],
+				     s_bitCodeSize[coreIdx]);
+	SetClockGate(coreIdx, FALSE);
+
+	return ret;
 }
 
 RetCode VPU_DecStartOneFrame(DecHandle handle, DecParam *param)

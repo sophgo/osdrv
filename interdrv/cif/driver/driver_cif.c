@@ -428,7 +428,7 @@ static osal_platform_driver cif_driver = {
 	.resource_count = ARRAY_SIZE(cif_resource_table),
 };
 
-osal_module_platform_driver(cif_driver, 5);
+osal_module_platform_driver(cif_driver);
 
 OSAL_MODULE_DESCRIPTION("Cvitek Camera Interface Driver");
 OSAL_MODULE_LICENSE("GPL");

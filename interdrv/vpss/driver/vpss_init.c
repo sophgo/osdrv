@@ -357,7 +357,7 @@ static int _vpss_core_cb(void *dev, cb_modules_id caller, u32 cmd, void *arg)
 	case VPSS_CB_GET_MLV_INFO: {
 		struct vpss_grp_mlv_info *mlv_info = (struct vpss_grp_mlv_info *)arg;
 		/* TODO: fill mlv info from grp_ctx */
-		osal_memset(&mlv_info->m_lv_i, 0, sizeof(mlv_info->m_lv_i));
+		memset(&mlv_info->m_lv_i, 0, sizeof(mlv_info->m_lv_i));
 		rc = 0;
 		break;
 	}

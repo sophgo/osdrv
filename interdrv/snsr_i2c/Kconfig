@@ -1,6 +1,0 @@
-config CVI_OSDRV_SNSR_I2C_ENABLE
-    bool "Build snsr_i2c driver"
-    depends on CVI_OSDRV_ENABLE
-    default y
-    help
-      Build the OSDRV sensor I2C kernel driver.

@@ -1,7 +1,7 @@
 #ifndef __DRIVER_SNS_I2C_H__
 #define __DRIVER_SNS_I2C_H__
 
-int snsr_i2c_driver_init(void);
-void snsr_i2c_driver_exit(void);
+int driver_snsr_i2c_init(void);
+void driver_snsr_i2c_exit(void);
 
 #endif

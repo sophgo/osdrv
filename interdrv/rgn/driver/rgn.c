@@ -8,6 +8,9 @@
 #include "rgn_proc.h"
 #include "rgn_cb.h"
 #include "vpss_cb.h"
+#if !defined(CONFIG_DUAL_OS)
+#include "rtos_cmdqu.h"
+#endif
 
 /* Route compressed-overlay regions through VPSS draw-rect
  * (VPSS_CB_DRAW_RECT) instead of the legacy ODEC decode path.
@@ -411,17 +414,14 @@ int _rgn_ex_insert(rgn_handle hdls[], unsigned char size, rgn_handle hdl)
 int _rgn_remove(rgn_handle hdls[], unsigned char size, rgn_handle hdl)
 {
 	unsigned char i;
-	unsigned char j;
 
 	for (i = 0; i < size; ++i) {
 		if (hdls[i] == RGN_INVALID_HANDLE)
 			return ERR_RGN_UNEXIST;
 
 		if (hdl == hdls[i]) {
-			/* rgn_handle is unsigned int; plain assignment is enough to shift
-			 * the tail entries one slot forward (no memmove needed). */
-			for (j = i; j + 1 < size; ++j)
-				hdls[j] = hdls[j + 1];
+			if ((i + 1) < size)
+				memmove(&hdls[i], &hdls[i + 1], sizeof(hdls[i]) * (size - 1 - i));
 			hdls[size - 1] = RGN_INVALID_HANDLE;
 			TRACE_RGN(RGN_INFO, "rgn_handle(%d) at index(%d).\n", hdl, i);
 			break;
@@ -1929,6 +1929,146 @@ int rgn_update_canvas(rgn_handle handle)
 	}
 
 	if (ctx->canvas_info[0].compressed) {
+#if 0
+		int i, j;
+		unsigned int proc_idx;
+		cmdqu_t cmdq;
+
+		proc_idx = _rgn_proc_get_idx(handle);
+		if (ctx->canvas_info[0].osd_compress_mode == OSD_COMPRESS_MODE_HW) {
+			rgn_canvas_info_s *pcanvas_info = NULL;
+			rgn_canvas_cmpr_attr_s *pcanvas_cmprattr = NULL, canvas_cmprattr_tmp;
+			rgn_cmpr_obj_attr_s *pobj_attr = NULL;
+
+			if (ctx->canvas_info[ctx->canvas_idx].virt_addr == NULL) {
+				TRACE_RGN(RGN_ERR, "ctx->canvas_info[ctx->canvas_idx].virt_addr NULL!\n");
+					return ERR_RGN_SYS_NOTREADY;
+			}
+			pcanvas_info = &ctx->canvas_info[ctx->canvas_idx];
+			pcanvas_cmprattr = (rgn_canvas_cmpr_attr_s *)pcanvas_info->virt_addr;
+			pobj_attr = (rgn_cmpr_obj_attr_s *)(pcanvas_info->virt_addr +
+				sizeof(rgn_canvas_cmpr_attr_s));
+			memcpy(&canvas_cmprattr_tmp, pcanvas_cmprattr, sizeof(canvas_cmprattr_tmp));
+			#if 0
+			sys_cache_invalidate(pcanvas_info->phy_addr, pcanvas_info->virt_addr,
+				pcanvas_info->u32Stride * pcanvas_info->stSize.height);
+			#endif
+
+			TRACE_RGN(RGN_INFO, "PAddr(%llx) Width(%d) Height(%d) bsSize(%d)\n",
+				pcanvas_info->phy_addr, pcanvas_cmprattr->width,
+				pcanvas_cmprattr->height, pcanvas_cmprattr->bs_size);
+			TRACE_RGN(RGN_INFO, "BgColor(0x%x) Pixelformat(%d), pcanvas_cmprattr->obj_num is %d, sizeof(RGN_CANVAS_CMPR_ATTR_S) is %zu\n",
+				pcanvas_cmprattr->bg_color, pcanvas_cmprattr->pixel_format, pcanvas_cmprattr->obj_num, sizeof(rgn_canvas_cmpr_attr_s) );
+			for (i = 0; i < pcanvas_cmprattr->obj_num; ++i) {
+				if (pobj_attr[i].obj_type == RGN_CMPR_LINE) {
+					TRACE_RGN(RGN_INFO, "start(%d %d) end(%d %d) Thick(%d) Color(0x%x)\n",
+						pobj_attr[i].line.point_start.x,
+						pobj_attr[i].line.point_start.y,
+						pobj_attr[i].line.point_end.x,
+						pobj_attr[i].line.point_end.y,
+						pobj_attr[i].line.thick,
+						pobj_attr[i].line.color);
+				} else if (pobj_attr[i].obj_type == RGN_CMPR_RECT) {
+					TRACE_RGN(RGN_INFO,
+						"xywh(%d %d %d %d) Thick(%d) Color(0x%x) is_fill(%d)\n",
+						pobj_attr[i].rgn_rect.rect.x,
+						pobj_attr[i].rgn_rect.rect.y,
+						pobj_attr[i].rgn_rect.rect.width,
+						pobj_attr[i].rgn_rect.rect.height,
+						pobj_attr[i].rgn_rect.thick,
+						pobj_attr[i].rgn_rect.color,
+						pobj_attr[i].rgn_rect.is_fill);
+				} else if (pobj_attr[i].obj_type == RGN_CMPR_BIT_MAP) {
+					TRACE_RGN(RGN_INFO, "xywh(%d %d %d %d) bitmap_paddr(%llx)\n",
+						pobj_attr[i].bitmap.rect.x,
+						pobj_attr[i].bitmap.rect.y,
+						pobj_attr[i].bitmap.rect.width,
+						pobj_attr[i].bitmap.rect.height,
+						pobj_attr[i].bitmap.bitmap_paddr);
+				}
+			}
+
+			#if 0
+			sys_cache_flush(pcanvas_info->phy_addr, pcanvas_info->virt_addr,
+				pcanvas_info->u32Stride * pcanvas_info->stSize.height);
+			#endif
+			if (pcanvas_cmprattr->bs_size != ctx->ion_len)
+				pcanvas_cmprattr->bs_size = ctx->ion_len;
+retry:
+			osal_ion_cache_flush(pcanvas_info->phy_addr, pcanvas_info->virt_addr, ctx->max_need_ion);
+			osal_ion_cache_invalidate(pcanvas_info->phy_addr, pcanvas_info->virt_addr, ctx->max_need_ion);
+
+			cmdq.ip_id = IP_RGN;
+			cmdq.cmd_id = CMDQU_CB_RGN_COMPRESS;
+			cmdq.block = 1;
+			cmdq.param_ptr = (unsigned int)pcanvas_info->phy_addr;
+			cmdq.resv.mstime = 1000;
+
+			ret = rtos_cmdqu_send_wait(&cmdq, cmdq.cmd_id);
+
+			osal_ion_cache_invalidate(pcanvas_info->phy_addr, pcanvas_info->virt_addr, ctx->max_need_ion);
+
+			for (j = 0; j < 5; ++j) {
+				if ((ret == OSAL_EEXIST) || (ret == OSAL_ENOMEM)) {
+					TRACE_RGN(RGN_ERR, "Region(%d) OSDC fail (%d) times! ret is %X.\n",
+						handle, j, ret);
+					goto retry;
+				} else {
+					break;
+				}
+			}
+
+			if (ret) {
+				TRACE_RGN(RGN_ERR, "Region(%d) OSDC failed!. ret is %X.\n", handle, ret);
+				return ERR_RGN_SYS_NOTREADY;
+			}
+
+			// if C906L osdc status error,
+			// status and real bs_size will be returned in pcanvas_info->virt_addr
+			if (*(unsigned int *)pcanvas_info->virt_addr == 0xFFFFFFFF) {
+				TRACE_RGN(RGN_ERR, "Region(%d) needs ion size(%d), current size(%d).\n",
+					handle, *((unsigned int *)pcanvas_info->virt_addr + 1), ctx->ion_len);
+				ctx->max_need_ion = rgn_prc_ctx[proc_idx].max_need_ion =
+					*((unsigned int *)pcanvas_info->virt_addr + 1);
+				canvas_cmprattr_tmp.obj_num = 0;
+				//pcanvas_cmprattr is modified in C906L
+				memcpy(pcanvas_cmprattr, &canvas_cmprattr_tmp, sizeof(canvas_cmprattr_tmp));
+				rtos_cmdqu_send_wait(&cmdq, cmdq.cmd_id);
+			} else {
+				// first 8 bytes restores compress data header, original header:
+				// bit[0:7] version
+				// bit[8:11] osd_format
+				// bit[12:14] reserved
+				// bit[15:22] palette_cache_size
+				// bit[23:24] alpha truncate
+				// bit[25:26] reserved
+				// bit[27:28] rgb truncate
+				// bit[29:30] reserved
+				// bit[31:46] image_width minus 1
+				// bit[47:62] image_height minus 1
+
+				// bitstream size is saved in bit[32:63], after bitstream size is get,
+				// restore it to image width and height
+				// bit[0:7] version
+				// bit[8:11] osd_format
+				// bit[12:14] reserved
+				// bit[15:22] palette_cache_size
+				// bit[23:24] alpha truncate
+				// bit[25:26] reserved
+				// bit[27:28] rgb truncate
+				// bit[29:30] reserved
+				// bit[32:63] bitstream size
+				ctx->canvas_info[ctx->canvas_idx].compressed_size =
+					*((unsigned int *)pcanvas_info->virt_addr + 1);
+				TRACE_RGN(RGN_INFO, "Region(%d) OSDC compressed size(%d), pcanvas_info->virt_addr is %p.\n",
+					handle, ctx->canvas_info[ctx->canvas_idx].compressed_size, pcanvas_info->virt_addr);
+				*((unsigned int *)pcanvas_info->virt_addr) |= ((canvas_cmprattr_tmp.width - 1) & 0x01) << 31;
+				*((unsigned int *)pcanvas_info->virt_addr + 1) =
+					(((canvas_cmprattr_tmp.width - 1) >> 1) & 0x7FFF) |
+					(((canvas_cmprattr_tmp.height - 1) << 15) & 0x7FFF8000);
+			}
+		}
+#endif
 #if CONFIG_RGN_DRAW_RECT_BY_VPSS
 		/* New path: parse RGN_CMPR_RECT objs from canvas buffer and
 		 * dispatch them to VPSS via VPSS_CB_DRAW_RECT. Only RECT is

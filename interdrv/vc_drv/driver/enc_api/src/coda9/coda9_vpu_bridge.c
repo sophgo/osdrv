@@ -20,7 +20,6 @@
 #include "vdi.h"
 #include "vdi_osal.h"
 #include "vpuapifunc.h"
-#include "vpuapi.h"
 #include "osal.h"
 #include "vc_log.h"
 #include "vc_cfg.h"
@@ -99,10 +98,11 @@ module_param_named(coda9_pre_poll_dump, coda9_pre_poll_dump, bool, 0644);
 MODULE_PARM_DESC(coda9_pre_poll_dump,
 		 "Dump VPU/VC_FAB/SBM/MMU before ENC_SEQ_INIT RUN_COMMAND (slow on PLD)");
 
-static unsigned int coda9_bmtest_mask = CODA9_BMTEST_ALIGN_VCFAB;
+static unsigned int coda9_bmtest_mask =
+	CODA9_BMTEST_ALIGN_CLOCKS | CODA9_BMTEST_ALIGN_VCFAB;
 module_param_named(coda9_bmtest_mask, coda9_bmtest_mask, uint, 0644);
 MODULE_PARM_DESC(coda9_bmtest_mask,
-		 "bmtest alignment: bit0 raw clocks, bit1 H264 remap off, bit2 line-buffer IRQ off, bit3 VC_FAB, bit4 encoder parameter profile, bit5 frame-memory control; default bit 3 only (bit0 is Palladium-only: on EVB the CCF clock bundle owns the VC clocks and bit0 must stay off)");
+		 "bmtest alignment: bit0 raw clocks, bit1 H264 remap off, bit2 line-buffer IRQ off, bit3 VC_FAB, bit4 encoder parameter profile, bit5 frame-memory control; default bit 3 only");
 
 static unsigned int coda9_sec_axi_mask =
 	CODA9_SEC_AXI_BIT | CODA9_SEC_AXI_IP |
@@ -138,40 +138,6 @@ MODULE_PARM_DESC(coda9_diag_seq_success, "RET_ENC_SEQ_END_SUCCESS captured at th
 		if (READ_ONCE(coda9_console_trace)) \
 			pr_info(fmt, ##__VA_ARGS__); \
 	} while (0)
-
-/*
- * Runtime-switchable clk gating trace (default off; this path runs on
- * every VPU command).  Enable with:
- *   echo 1 > /sys/module/cv190x_vc_drv/parameters/coda9_clk_trace
- * Each line shows: request (enable/disable), VDI cache short-circuit
- * (CACHED, no hardware action), Palladium keep-clocks path (PLD), or the
- * real bundle transition, plus the CCF enable counts of the three venc
- * clocks after the operation (via clk_get_rate-less debug reads).
- */
-/* Non-static: vdi.c's vdi_set_clock_gate() logs share this flag via extern;
- * both objects link into the same cv190x_vc_drv.ko so no export is needed. */
-bool coda9_clk_trace;
-module_param_named(coda9_clk_trace, coda9_clk_trace, bool, 0644);
-MODULE_PARM_DESC(coda9_clk_trace,
-		 "Trace every coda9 EnterVcodecLock/LeaveVcodecLock clock gate");
-
-/* Hold the venc bundle for the whole coda9 session (DEFAULT).  Every
- * on-target attempt to let a clock-disable actually reach the hardware has
- * hard-wedged the machine at the gate write itself (4/4 runs: per-frame
- * leave, last-frame tail, close path) - the CCF gate write never returned,
- * i.e. the codec-domain AXI bridge deadlocks when its bus clock drops with
- * in-flight traffic.  This also matches the framework contract documented
- * in vpu_manager.c: "coda9 cannot gate per frame, so the adapter holds the
- * venc bundle for its whole session" - the old ko's bundle refcount leak
- * accidentally enforced exactly this and was stable for years.  Enable-
- * direction requests still run normally.  The PM suspend path is NOT
- * affected: vpu_pm_gate_domain() drains all work and calls
- * vc_clk_bundle_pm_gate() directly, bypassing this switch.  Set
- * coda9_skip_clk_disable=0 only for future gating experiments. */
-bool coda9_skip_clk_disable = true;
-module_param_named(coda9_skip_clk_disable, coda9_skip_clk_disable, bool, 0644);
-MODULE_PARM_DESC(coda9_skip_clk_disable,
-		 "DIAGNOSTIC: hold venc clocks on, log disable requests only");
 
 static void __iomem *coda9_vpu_reg_base(void)
 {
@@ -209,86 +175,6 @@ static void coda9_unmap_vpu_registers(void)
 
 extern int sbm_combo_clk_enable(void);
 extern int sbm_combo_clk_disable(void);
-extern bool sbm_combo_clk_available(void);
-
-/*
- * Kernel-side firmware (bitcode) cache.
- *
- * LoadFirmware() reads the BIT firmware from the filesystem into a vmalloc
- * buffer, which initEncOneFrame() frees right after VPU_InitWithBitcode().
- * After a system suspend the clocks are gated and the BIT core loses its
- * code; resume must re-download the firmware. At that point userspace is
- * frozen, so the file cannot be re-read: keep the first successfully seen
- * bitcode here for the lifetime of the module.
- */
-static Uint16 *g_coda9_bitcode;
-static Uint32 g_coda9_bitcode_size;
-
-void coda9_cache_bitcode(const Uint16 *code, Uint32 size_in_word)
-{
-	if (!code || !size_in_word)
-		return;
-	if (g_coda9_bitcode)
-		return;
-
-	g_coda9_bitcode = osal_vmalloc(size_in_word * sizeof(Uint16));
-	if (!g_coda9_bitcode) {
-		pr_err("CODA9_PM: bitcode cache alloc failed (%u words)\n",
-		       size_in_word);
-		return;
-	}
-	osal_memcpy((void *)g_coda9_bitcode, (const void *)code,
-		    size_in_word * sizeof(Uint16));
-	g_coda9_bitcode_size = size_in_word;
-	pr_info("CODA9_PM: bitcode cached (%u words)\n", size_in_word);
-}
-
-bool coda9_enc_adapter_bitcode_ready(void)
-{
-	return g_coda9_bitcode && g_coda9_bitcode_size;
-}
-
-int coda9_enc_adapter_suspend(void)
-{
-	return coda9_vpu_adapter_suspend();
-}
-
-/*
- * Full firmware re-download for PM resume.
- *
- * Must be called after coda9_vpu_adapter_resume() restored clocks/fabric,
- * with no encoder open (channels re-open afterwards and their START ioctl
- * re-runs cviInitEncoder(), which needs the firmware already alive).
- */
-int coda9_enc_adapter_resume(void)
-{
-	RetCode ret;
-	int bridge_ret;
-
-	if (!READ_ONCE(g_coda9_adapter_initialized)) {
-		pr_info("CODA9_PM: adapter not initialized, resume fw skipped\n");
-		return 0;
-	}
-
-	if (!coda9_enc_adapter_bitcode_ready()) {
-		pr_err("CODA9_PM: no cached bitcode, cannot re-download firmware\n");
-		return -1;
-	}
-
-	bridge_ret = coda9_vpu_adapter_resume();
-	if (bridge_ret)
-		return bridge_ret;
-
-	ret = VPU_InitWithBitcode(0, g_coda9_bitcode, g_coda9_bitcode_size);
-	if (ret != RETCODE_SUCCESS && ret != RETCODE_CALLED_BEFORE) {
-		pr_err("CODA9_PM: firmware re-download failed ret=%d\n", ret);
-		return -1;
-	}
-
-	pr_info("CODA9_PM: firmware re-downloaded (%u words)\n",
-		g_coda9_bitcode_size);
-	return 0;
-}
 
 int coda9_bmtest_align_enabled(unsigned int feature)
 {
@@ -497,9 +383,8 @@ static void coda9_dump_top_reset_state(const char *tag)
  * SOFT_RSTN_0 bit3 = h264c, SOFT_RSTN_2 bit31 = vcsys.  Both must be set.
  * On Palladium the bootrom/FPGA init handles this; on EVB real silicon the
  * driver must do it, otherwise vdi_read_register() returns 0 and vdi_init
- * fails with "Unknown product id 0x00000000".
- * Non-static: resume must redo this after the platform may have reset it. */
-int coda9_deassert_vpu_reset(void)
+ * fails with "Unknown product id 0x00000000". */
+static int coda9_deassert_vpu_reset(void)
 {
 	void __iomem *top_reset;
 	u32 soft0, soft2, need0, need2;
@@ -843,12 +728,6 @@ static osal_wait g_coda9_int_wait;
 static bool g_coda9_irq_registered;
 static bool g_coda9_irq_ready;
 static u32 g_coda9_irq_reason;
-/* Mirror of the physical venc-bundle state, updated by the real on/off
- * transitions in vpu_set_clock_gate_ext().  The hardirq touches the codec
- * registers directly and cannot take the clock mutex, so it must refuse to
- * run its MMIO while the bundle is gated -- an unclocked readl on this bus
- * wedges the whole system. */
-static bool g_coda9_clks_on;
 
 static int coda9_irq_pending(const void *unused)
 {
@@ -866,8 +745,7 @@ static int coda9_vpu_irq_handler(int irq, void *param)
 	(void)irq;
 	(void)param;
 
-	if (!READ_ONCE(g_coda9_irq_ready) || !READ_ONCE(g_coda9_clks_on) ||
-	    !io_info || !reg_base)
+	if (!READ_ONCE(g_coda9_irq_ready) || !io_info || !reg_base)
 		return OSAL_IRQ_NONE;
 
 	int_sts = readl(reg_base + BIT_INT_STS);
@@ -947,9 +825,9 @@ int vpu_wait_interrupt(vpudrv_intr_info_t *p_intr_info)
 		if (osal_wait_interruptible(&g_coda9_int_wait,
 					    coda9_irq_pending, NULL))
 			return -1;
-	} else if (osal_wait_timeout_uninterruptible(&g_coda9_int_wait,
-						       coda9_irq_pending, NULL,
-						       p_intr_info->timeout) <= 0) {
+	} else if (osal_wait_timeout_interruptible(&g_coda9_int_wait,
+						    coda9_irq_pending, NULL,
+						    p_intr_info->timeout) <= 0) {
 		pr_err("CODA9_TRACE: VPU IRQ wait timed out after %d ms\n",
 		       p_intr_info->timeout);
 		return -1;
@@ -966,23 +844,16 @@ int vpu_wait_interrupt(vpudrv_intr_info_t *p_intr_info)
 int vpu_set_clock_gate_ext(struct clk_ctrl_info *p_info)
 {
 	/* Bridge to vc_drv's clock management.
-	 * The whole venc bundle (bus + core + apb) is managed by
-	 * sbm_combo_clk_enable/disable(); the bundle internally dedups
-	 * shared clocks with the jpeg side through the CCF enable count.
-	 * Palladium keeps a separate lifetime reference, so per-operation
-	 * enable/disable must not alter the hardware state there. */
+	 * vc_drv's vpu_dev has clk and vpu_apb_clk from DT.
+	 * Palladium keeps a separate lifetime reference, while this path retains
+	 * the original per-operation enable/disable pairing. */
 	struct dev_info *io_info = g_vepu_io_info;
 	int ret;
 
 	if (!p_info)
 		return -1;
 
-	if (READ_ONCE(coda9_clk_trace))
-		pr_info("CODA9_CLK: %s request enable=%d cached_state=%d\n",
-			__func__, p_info->enable,
-			io_info ? 1 : -1);
-
-	if (!io_info || !sbm_combo_clk_available()) {
+	if (!io_info || !io_info->clk) {
 		DRV_VENC_WARN("coda988 vpu_set_clock_gate_ext: no clock info\n");
 		return -1;
 	}
@@ -991,57 +862,25 @@ int vpu_set_clock_gate_ext(struct clk_ctrl_info *p_info)
 	 * device-tree lifetime references own these clocks, so per-operation
 	 * enable/disable must not alter the hardware state. */
 	if (io_info->keep_clocks_on) {
-		if (p_info->enable) {
-			ret = coda9_bmtest_prepare_clocks();
-			/* Clocks are pinned on by DT lifetime references, so
-			 * the hardirq may always trust the registers here. */
-			WRITE_ONCE(g_coda9_clks_on, true);
-			if (READ_ONCE(coda9_clk_trace))
-				pr_info("CODA9_CLK: PLD path enable ret=%d (clocks pinned by DT)\n",
-					ret);
-			return ret;
-		}
-		if (READ_ONCE(coda9_clk_trace))
-			pr_info("CODA9_CLK: PLD path disable no-op (clocks pinned by DT)\n");
+		if (p_info->enable)
+			return coda9_bmtest_prepare_clocks();
 		return 0;
 	}
 
 	if (p_info->enable) {
-		/* One shot brings up the whole venc bundle: bus
-		 * (clk_axi_video_codec) + core (clk_vc_src0) + apb
-		 * (clk_apb_h264c).  Shared clocks stay up while the jpeg
-		 * bundle holds its own enable; all clocks are prepare()d once
-		 * at probe, so only the enable count is touched here. */
 		ret = sbm_combo_clk_enable();
-		if (ret) {
-			if (READ_ONCE(coda9_clk_trace))
-				pr_info("CODA9_CLK: bundle ON failed ret=%d\n",
-					ret);
+		if (ret)
 			return ret;
-		}
-		WRITE_ONCE(g_coda9_clks_on, true);
-		if (READ_ONCE(coda9_clk_trace))
-			pr_info("CODA9_CLK: bundle ON ok\n");
+		osal_clk_prepare_enable(io_info->clk);
+		if (io_info->vpu_apb_clk)
+			osal_clk_prepare_enable(io_info->vpu_apb_clk);
 	} else {
-		if (READ_ONCE(coda9_skip_clk_disable)) {
-			/* DIAGNOSTIC: hold the bundle.  The hardirq shadow
-			 * stays true because the clocks really do stay on. */
-			if (READ_ONCE(coda9_clk_trace))
-				pr_info("CODA9_CLK: bundle OFF skipped (coda9_skip_clk_disable, clocks held)\n");
-			return 0;
-		}
-		/* Publish "clocks off" before the gate lands so the hardirq
-		 * can never race into the dark window, then gate. */
-		WRITE_ONCE(g_coda9_clks_on, false);
+		if (io_info->vpu_apb_clk)
+			osal_clk_disable_unprepare(io_info->vpu_apb_clk);
+		osal_clk_disable_unprepare(io_info->clk);
 		ret = sbm_combo_clk_disable();
-		if (ret) {
-			if (READ_ONCE(coda9_clk_trace))
-				pr_info("CODA9_CLK: bundle OFF failed ret=%d\n",
-					ret);
+		if (ret)
 			return ret;
-		}
-		if (READ_ONCE(coda9_clk_trace))
-			pr_info("CODA9_CLK: bundle OFF ok\n");
 	}
 
 	return 0;
@@ -1395,143 +1234,8 @@ int coda9_vpu_adapter_deinit(void)
 	g_coda9_inst_mask = 0;
 	g_coda9_vc_fab_initialized = false;
 	g_coda9_bmtest_clocks_prepared = false;
-	if (g_coda9_bitcode) {
-		osal_vfree(g_coda9_bitcode);
-		g_coda9_bitcode = NULL;
-	}
-	g_coda9_bitcode_size = 0;
 	WRITE_ONCE(g_coda9_adapter_initialized, false);
 	return 0;
-}
-
-/*
- * PM suspend entry for the Coda9 adapter layer.
- *
- * Preconditions enforced by the caller (vc_drv _vc_drv_suspend):
- *  - every VENC channel is in VENC_CHN_STATE_SUSPEND (new sends rejected),
- *  - the SBM worker has paused and acknowledged,
- *  - the coda9 hardware lock is free (no VPU command in flight).
- *
- * Here we:
- *  1. quiesce the BIT core with the documented safety reset sequence
- *     (Coda9VpuReset SW_RESET_SAFETY) so no bus transaction is pending,
- *  2. mark the cached VDI clock state as off (hardware clocks are gated
- *     afterwards by the vpu_manager power-domain suspend),
- *  3. invalidate the "firmware alive" view: after clocks are gated the
- *     BIT processor loses its code, so resume must re-download firmware.
- */
-int coda9_vpu_adapter_suspend(void)
-{
-	vdi_info_t *vdi;
-
-	if (!READ_ONCE(g_coda9_adapter_initialized)) {
-		pr_info("CODA9_PM: adapter not initialized, suspend no-op\n");
-		return 0;
-	}
-
-	vdi = vdi_get_vdi_info(0);
-	if (vdi) {
-		/*
-		 * Coda9VpuReset polls BWB/bus-idle registers - raw MMIO behind
-		 * the shared VC gates.  With a live session the adapter holds
-		 * the venc bundle, but a jpeg-only (or already-closed) session
-		 * leaves it OFF here, and an unclocked access is a silent bus
-		 * hang on riscv.  Hold the bundle for the reset; the drop is
-		 * fine either way since the power-domain gate follows.
-		 */
-		if (sbm_combo_clk_enable()) {
-			pr_err("CODA9_PM: venc bundle enable failed, skip HW quiesce\n");
-			return -1;
-		}
-		Coda9VpuReset(0, SW_RESET_SAFETY);
-		sbm_combo_clk_disable();
-		/*
-		 * Clock state cache: vdi_set_clock_gate() short-circuits when
-		 * the cached state equals the requested state. Suspend gates
-		 * the clocks behind the VDI's back (power-domain suspend), so
-		 * reset the cache to 0; the next SetClockGate(1) actually
-		 * re-enables the hardware clocks.
-		 */
-		vdi->clock_state = 0;
-	} else {
-		pr_info("CODA9_PM: VDI already released, hardware quiesce skipped\n");
-	}
-
-	pr_info("CODA9_PM: coda9 adapter suspended\n");
-	return 0;
-}
-
-/*
- * PM resume counterpart to coda9_vpu_adapter_suspend().
- *
- * The caller (vc_drv _vc_drv_resume) runs this BEFORE firmware re-download
- * and BEFORE any channel re-open, with the power-domain clocks already
- * restored. Steps:
- *  1. re-deassert the VPU software resets (h264c + vcsys),
- *  2. clear the vc_fab "already initialized" guard so the fabric init is
- *     re-run (platform registers may have been reset),
- *  3. re-run the fabric init and the h264 remap disable,
- *  4. the BIT core is now powered but running no firmware; the firmware
- *     re-download happens via VPU_InitWithBitcode() on the next
- *     cviVEncOpen()/START path, using the adapter's cached bitcode.
- */
-int coda9_vpu_adapter_resume(void)
-{
-	int ret;
-
-	if (!READ_ONCE(g_coda9_adapter_initialized)) {
-		pr_info("CODA9_PM: adapter not initialized, resume no-op\n");
-		return 0;
-	}
-
-	/*
-	 * The steps below are raw MMIO (reset deassert, vc_fab init, h264
-	 * remap).  Neither the normal resume path (the suspend quiesce drops
-	 * the venc bundle before the pm snapshot, so the power-domain restore
-	 * leaves it off) nor the suspend-abort rollback path guarantees clocks
-	 * here - hold the bundle for the whole sequence.
-	 */
-	ret = sbm_combo_clk_enable();
-	if (ret) {
-		pr_err("CODA9_PM: venc bundle enable failed (%d), skip resume\n",
-		       ret);
-		return ret;
-	}
-
-	/* The VDI register mapping survives suspend (devm_ioremap). Only the
-	 * clock-state cache had to be reset at suspend; nothing else to do
-	 * for the VDI object itself. */
-
-	ret = coda9_deassert_vpu_reset();
-	if (ret) {
-		pr_err("CODA9_PM: VPU reset deassert failed: %d\n", ret);
-		goto out_clk;
-	}
-
-	/* Force vc_fab re-init: the platform fabric registers may have been
-	 * lost while the clocks were gated. */
-	WRITE_ONCE(g_coda9_vc_fab_initialized, false);
-
-	if (coda9_bmtest_align_enabled(CODA9_BMTEST_ALIGN_VCFAB)) {
-		ret = coda9_vc_fab_init_for_enc(g_vepu_io_info ?
-						g_vepu_io_info->reg_top : NULL);
-		if (ret) {
-			pr_err("CODA9_PM: vc_fab re-init failed: %d\n", ret);
-			goto out_clk;
-		}
-	}
-
-	ret = coda9_bmtest_disable_h264_remap(g_vepu_io_info ?
-					      g_vepu_io_info->reg_top : NULL);
-	if (ret) {
-		pr_err("CODA9_PM: h264 remap disable failed: %d\n", ret);
-		goto out_clk;
-	}
-
-	pr_info("CODA9_PM: coda9 adapter resumed (firmware re-download deferred to next open)\n");
-out_clk:
-	sbm_combo_clk_disable();
-	return ret;
 }
 
 /* ---- Register access functions for coda988 cvi_vc_drv compatibility ----

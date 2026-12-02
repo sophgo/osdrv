@@ -20,7 +20,7 @@ static int _mesh_gdc_do_op_cb(enum gdc_usage usage, const void *usage_param,
 
 	TRACE_VPSS(DBG_DEBUG, "push jobs(%d) for gdc\n", usage);
 
-	osal_memset(&cfg, 0, sizeof(cfg));
+	memset(&cfg, 0, sizeof(cfg));
 	cfg.usage = usage;
 	cfg.usage_param = usage_param;
 	cfg.vb_in = vb_in;
@@ -560,7 +560,7 @@ static unsigned char _is_frame_crop_changed(vpss_grp grp_id, struct vpss_grp_ctx
 	}
 
 	//dis case
-	if (osal_memncmp(&vb_in->buf.frame_crop, &grp_ctx->frame_crop, sizeof(vb_in->buf.frame_crop))) {
+	if (memcmp(&vb_in->buf.frame_crop, &grp_ctx->frame_crop, sizeof(vb_in->buf.frame_crop))) {
 		unsigned char chk_width_even = IS_FMT_YUV420(grp_ctx->grp_attr.pixel_format) ||
 				      IS_FMT_YUV422(grp_ctx->grp_attr.pixel_format);
 		unsigned char chk_height_even = IS_FMT_YUV420(grp_ctx->grp_attr.pixel_format);

@@ -7,7 +7,6 @@
  *
  */
 #include "vpu_common.h"
-#include "vc_clk_bundle.h"
 #include "sys.h"
 
 #define JPU_DRIVER_NAME			"jpu"
@@ -131,6 +130,14 @@ struct jpu_job {
 struct jpu_dev {
 	struct vpu_dev vpu;
 	struct jpu_hw_info *hw_info;
+
+	struct vpu_clk_info clk_axi_video_codec_info;
+	struct vpu_clk_info clk_jpeg_info;
+	struct vpu_clk_info clk_apb_jpeg_info;
+	struct vpu_clk_info clk_vc_src0_info;
+	struct vpu_clk_info clk_vc_src1_info;
+	struct vpu_clk_info clk_vc_src2_info;
+	struct vpu_clk_info clk_cfg_reg_vc_info;
 };
 
 static struct jpu_hw_info jpu_hw_info = {
@@ -290,17 +297,31 @@ static int jpu_init(struct vpu_dev *vpu)
 
 static int jpu_clk_on(struct vpu_dev *vpu)
 {
-	/* Whole bundle (cv184x/cv190x roles):
-	 *   bus  = clk_axi_video_codec (shared with coda9 via CCF enable count)
-	 *   core = clk_vc_src0 (cv190x: shared with coda9) + clk_vc_src1
-	 *   apb  = clk_apb_jpeg (private)
-	 * jpeg gates per job: on/off wrap each job. */
-	return vc_clk_bundle_on(&vpu->clk_bundle);
+	int ret;
+
+	ret = vpu_combo_clk_enable(vpu->manager);
+	if (ret)
+		return ret;
+
+	if (vpu->vpu_clk)
+		osal_clk_enable(vpu->vpu_clk);
+
+	if (vpu->vpu_apb_clk)
+		osal_clk_enable(vpu->vpu_apb_clk);
+
+	return 0;
 }
 
 static int jpu_clk_off(struct vpu_dev *vpu)
 {
-	return vc_clk_bundle_off(&vpu->clk_bundle);
+	if (vpu->vpu_clk && osal_clk_is_enabled(vpu->vpu_clk))
+		osal_clk_disable(vpu->vpu_clk);
+
+	if (vpu->vpu_apb_clk && osal_clk_is_enabled(vpu->vpu_apb_clk))
+		osal_clk_disable(vpu->vpu_apb_clk);
+
+	vpu_combo_clk_disable(vpu->manager);
+	return 0;
 }
 
 static int jpu_set_freq(struct vpu_dev *vpu, struct vpu_job *vpu_job)
@@ -860,24 +881,6 @@ struct vpu_dev *jpu_probe(struct dev_info *jpu_io, struct vpu_manager *manager)
     vpu->var = &jpu_data;
 	vpu->irq = jpu_io->vpu_irq;
 	vpu->reg_base = jpu_io->reg_base;
-	/*
-	 * Clock bundle (cv190x roles):
-	 *   bus  = clk_axi_video_codec (shared with coda9 via CCF enable count)
-	 *   core = clk_vc_src1 (private main) + clk_vc_src0 (shared with coda9)
-	 *   apb  = clk_apb_jpeg (private)
-	 * The platform glue fills combo_axi_clk / shared_src0 from the venc
-	 * node's DT clocks; on chips where src0 is jpeg-private the glue just
-	 * lists it once here and leaves coda9's bundle without it.
-	 */
-	vc_clk_bundle_init(&vpu->clk_bundle);
-	vc_clk_bundle_add(&vpu->clk_bundle, VC_CLK_BUS, jpu_io->combo_axi_clk);
-	vc_clk_bundle_add(&vpu->clk_bundle, VC_CLK_CORE, jpu_io->clk);
-	vc_clk_bundle_add(&vpu->clk_bundle, VC_CLK_CORE, jpu_io->shared_src0_clk);
-	vc_clk_bundle_add(&vpu->clk_bundle, VC_CLK_APB, jpu_io->vpu_apb_clk);
-	/* JPEG core gate: the register file sits behind it, so probe-time
-	 * access (and every job) hangs without it once the VC clocks are no
-	 * longer CLK_IS_CRITICAL.  Mandatory on cv190x. */
-	vc_clk_bundle_add(&vpu->clk_bundle, VC_CLK_CORE, jpu_io->jpeg_clk);
 	vpu->vpu_clk = jpu_io->clk;
 	vpu->vpu_apb_clk = jpu_io->vpu_apb_clk;
 

@@ -49,7 +49,14 @@ struct vc_drv_device {
 	struct cdev *p_vdec_cdev;
 	int s_vdec_major;
 	void *vpu_manager;
-	
+	osal_clk *vpu_axi_clk;
+	osal_clk *vpu_combo_apb_clk;
+	bool keep_vpu_clocks_on;
+	bool vpu_axi_clk_prepared;
+	bool vpu_combo_apb_clk_prepared;
+	bool vpu_axi_clk_pinned;
+	bool vpu_combo_apb_clk_pinned;
+
 	vc_drv_buffer_t ctrl_register;
 	vc_drv_buffer_t remap_register;
 

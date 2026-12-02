@@ -4,6 +4,7 @@ include $(PWD)/chip/$(CHIP_ARCH_L)/chip.mk
 
 obj-m += $(CHIP_ARCH_L)_rgn.o
 
+EXTRA_CFLAGS += -I$(PWD)/../../../linux_5.10/drivers/soc/cvitek/rtos_cmdqu
 
 KBUILD_EXTRA_SYMBOLS += $(PWD)/../osal/Module.symvers
 KBUILD_EXTRA_SYMBOLS += $(PWD)/../base/Module.symvers

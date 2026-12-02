@@ -131,12 +131,13 @@ static osal_platform_driver vpss_driver = {
 	.resource_count = sizeof(vpss_resource_table) / sizeof(vpss_resource_table[0]),
 };
 
-osal_module_platform_driver(vpss_driver, 5);
+osal_module_platform_driver(vpss_driver);
 OSAL_MODULE_DESCRIPTION("Soph SoC VPSS driver");
 OSAL_MODULE_LICENSE("GPL");
 
-#ifndef __linux__
+#if defined(CONFIG_KERNEL_RHINO)
 #include <stdlib.h>
+#include <aos/cli.h>
 
 long vpss_driver_ioctl(unsigned int cmd, unsigned long arg)
 {
@@ -168,18 +169,18 @@ long vpss_driver_ioctl(unsigned int cmd, unsigned long arg)
 	return OSAL_EINVAL;
 }
 
-static void set_vpss_log_level(int argc, char **argv)
+static void set_vpss_log_level(int32_t argc, char **argv)
 {
 	int level;
 
 	if (argc >= 2) {
 		level = atoi(argv[1]);
-		osal_printf("Set vpss_log_lv, (%d) -> (%d).\n", vpss_log_lv, level);
+		aos_debug_printf("Set vpss_log_lv, (%d) -> (%d).\n", vpss_log_lv, level);
 		vpss_log_lv = level;
 	} else {
-		osal_printf("vpss_log_lv = %d.\n", vpss_log_lv);
+		aos_debug_printf("vpss_log_lv = %d.\n", vpss_log_lv);
 	}
 }
 
-OSAL_CLI_CMD_REGISTER(set_vpss_log_level, vpss_log_lv, set_vpss_log_lv);
+ALIOS_CLI_CMD_REGISTER(set_vpss_log_level, vpss_log_lv, set_vpss_log_lv);
 #endif

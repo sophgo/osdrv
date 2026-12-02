@@ -33,12 +33,12 @@ static void _vpss_grp_param_init(vpss_grp grp_id, struct vpss_grp_ctx *grp_ctx)
 	unsigned char i, j, k;
 	struct vpss_csc_matrix mtrx;
 
-	osal_memset(&grp_ctx->grp_crop_info, 0, sizeof(grp_ctx->grp_crop_info));
-	osal_memset(&grp_ctx->frame_crop, 0, sizeof(grp_ctx->frame_crop));
-	osal_memset(&grp_ctx->grp_work_status, 0, sizeof(grp_ctx->grp_work_status));
+	memset(&grp_ctx->grp_crop_info, 0, sizeof(grp_ctx->grp_crop_info));
+	memset(&grp_ctx->frame_crop, 0, sizeof(grp_ctx->frame_crop));
+	memset(&grp_ctx->grp_work_status, 0, sizeof(grp_ctx->grp_work_status));
 
 	for (i = 0; i < grp_ctx->chn_max_num; ++i) {
-		osal_memset(&grp_ctx->chn_ctxs[i], 0, sizeof(grp_ctx->chn_ctxs[i]));
+		memset(&grp_ctx->chn_ctxs[i], 0, sizeof(grp_ctx->chn_ctxs[i]));
 		grp_ctx->chn_ctxs[i].coef = VPSS_SCALE_COEF_BICUBIC;
 		grp_ctx->chn_ctxs[i].align = DEFAULT_ALIGN;
 		grp_ctx->chn_ctxs[i].y_ratio = YRATIO_SCALE;
@@ -217,8 +217,8 @@ void _clean_chn_vb_jobs(vpss_chn chn_id, struct vpss_grp_ctx *grp_ctx,
 		(chn_attr_old->pixel_format != chn_attr_new->pixel_format) ||
 		(chn_attr_old->mirror != chn_attr_new->mirror) ||
 		(chn_attr_old->flip != chn_attr_new->flip) ||
-		osal_memncmp(&chn_attr_old->aspect_ratio, &chn_attr_new->aspect_ratio, sizeof(aspect_ratio_s)) ||
-		osal_memncmp(&chn_attr_old->normalize, &chn_attr_new->normalize, sizeof(vpss_normalize_s))) {
+		memcmp(&chn_attr_old->aspect_ratio, &chn_attr_new->aspect_ratio, sizeof(aspect_ratio_s)) ||
+		memcmp(&chn_attr_old->normalize, &chn_attr_new->normalize, sizeof(vpss_normalize_s))) {
 		_clean_vpss_workq(&grp_ctx->vb_jobs.outs[chn_id]);
 		_release_vpss_doneq(&grp_ctx->vb_jobs.outs[chn_id]);
 	}
@@ -1602,7 +1602,7 @@ int vpss_get_chn_frame(vpss_grp grp_id, vpss_chn chn_id, video_frame_info_s *fra
 	}
 	osal_mutex_unlock(&grp_ctx->lock);
 
-	osal_memset(frame_info, 0, sizeof(*frame_info));
+	memset(frame_info, 0, sizeof(*frame_info));
 	ret = base_get_chn_buffer(chn, &grp_ctx->vb_jobs.outs[chn_id], &blk, milli_sec);
 	if (ret != 0 || blk == VB_INVALID_HANDLE) {
 		TRACE_VPSS(DBG_WARN, "Grp(%d) Chn(%d) get chn frame null, milli_sec=%d, ret=%d\n",
@@ -2335,7 +2335,7 @@ int vpss_set_chn_bufwrap_attr(vpss_grp grp_id, vpss_chn chn_id,
 			COMPRESS_MODE_NONE, chn_ctx->align, &vb_cal_config);
 		wrap_ion_size = vb_cal_config.vb_size;
 
-		osal_snprintf(ion_name, sizeof(ion_name), "VpssGrp%dChn%dWrapBuf", grp_id, chn_id);
+		sprintf(ion_name, "VpssGrp%dChn%dWrapBuf", grp_id, chn_id);
 		ret = osal_ion_alloc((unsigned long *)&ion_paddr, (void *)&ion_vaddr, (uint8_t *)ion_name, wrap_ion_size, true);
 		if (!ion_paddr) {
 			TRACE_VPSS(DBG_ERR, "allocate wrap buffer failed\n");

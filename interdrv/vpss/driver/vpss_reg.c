@@ -611,7 +611,7 @@ struct sclr_status sclr_get_status(uintptr_t reg_base)
 
 	u32 tmp = osal_io_read(reg_base + REG_SCL_STATUS);
 
-	osal_memcpy(&status, &tmp, sizeof(status));
+	memcpy(&status, &tmp, sizeof(status));
 
 	return status;
 }
@@ -1323,7 +1323,7 @@ void sclr_get_csc(uintptr_t reg_base, struct sclr_csc_matrix *cfg)
 	cfg->add[0] = tmp;
 	cfg->add[1] = tmp >> 8;
 	cfg->add[2] = tmp >> 16;
-	osal_memset(cfg->sub, 0, sizeof(cfg->sub));
+	memset(cfg->sub, 0, sizeof(cfg->sub));
 }
 
 void sclr_core_checksum_en(uintptr_t reg_base, bool enable)

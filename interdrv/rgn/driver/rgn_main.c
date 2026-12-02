@@ -182,7 +182,7 @@ static osal_platform_driver rgn_driver = {
 	.of_match_table = CVI_RGN_MATCH_DTS,
 };
 
-osal_module_platform_driver(rgn_driver, 5);
+osal_module_platform_driver(rgn_driver);
 OSAL_MODULE_DESCRIPTION("Soph SoC RGN driver");
 OSAL_MODULE_LICENSE("GPL");
 

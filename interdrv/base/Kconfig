@@ -1,6 +1,0 @@
-config CVI_OSDRV_BASE_ENABLE
-    bool "Build base/vb driver"
-    depends on CVI_OSDRV_ENABLE
-    default y
-    help
-      Build the OSDRV base/vb kernel driver.

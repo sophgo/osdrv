@@ -1,6 +1,0 @@
-config CVI_OSDRV_RGN_ENABLE
-    bool "Build rgn driver"
-    depends on CVI_OSDRV_ENABLE
-    default y
-    help
-      Build the OSDRV rgn (region/overlay) kernel driver.

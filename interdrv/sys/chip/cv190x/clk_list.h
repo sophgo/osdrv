@@ -5,19 +5,19 @@
 
 static osal_clk_ctrl_info clk_list[] = {
 	{
-		.name = "clk_axi_video_codec",
-		.reg_addr = 0x3002008,
-		.bit = 8,
+		.name = "reg_vc_clk_video_axi_en",
+		.reg_addr = 0x30020e8,
+		.bit = 14,
 	},
 	{
-		.name = "clk_vc_src0",
-		.reg_addr = 0x3002008,
-		.bit = 9,
+		.name = "reg_vc_clk_vc_src0_en",
+		.reg_addr = 0x30020e8,
+		.bit = 15,
 	},
 	{
-		.name = "clk_vc_src1",
-		.reg_addr = 0x300200c,
-		.bit = 28,
+		.name = "reg_vc_clk_vc_src1_en",
+		.reg_addr = 0x30020e8,
+		.bit = 16,
 	},
 	{
 		.name = "reg_vivo_clk_x2p_en",
@@ -220,14 +220,29 @@ static osal_clk_ctrl_info clk_list[] = {
 		.bit = 30,
 	},
 	{
-		.name = "clk_apb_h264c",
-		.reg_addr = 0x3002008,
-		.bit = 14,
+		.name = "reg_clk_apb_en_vcsys",
+		.reg_addr = 0x30020f0,
+		.bit = 31,
 	},
 	{
-		.name = "clk_apb_jpeg",
-		.reg_addr = 0x3002008,
-		.bit = 13,
+		.name = "reg_clk_apb_en_ve",
+		.reg_addr = 0x30020f4,
+		.bit = 0,
+	},
+	{
+		.name = "reg_clk_apb_en_jpeg",
+		.reg_addr = 0x30020f4,
+		.bit = 1,
+	},
+	{
+		.name = "reg_clk_en_ve",
+		.reg_addr = 0x30020f4,
+		.bit = 2,
+	},
+	{
+		.name = "reg_clk_en_jpeg",
+		.reg_addr = 0x30020f4,
+		.bit = 3,
 	},
 	{
 		.name = "reg_clk_apb_audsrc_en",

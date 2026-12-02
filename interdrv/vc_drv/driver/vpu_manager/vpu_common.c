@@ -8,7 +8,6 @@
  */
 
 #include "vpu_common.h"
-#include "vc_clk_bundle.h"
 #include "vpu_debug.h"
 #include "drv_venc.h"
 
@@ -500,12 +499,7 @@ static int vpu_wait_result_default(struct vpu_instance *instance,
 		return -1;//OSAL_EIO;
 	}
 	vpu = vpu_get_job_used_device(job, instance);
-	/* Uninterruptible on purpose: the PM freezer's fake signal would kick
-	 * us out mid-wait and be misread as a timeout below, aborting a
-	 * healthy job and leaving job_count leaked (the abort path skips
-	 * vpu_free_job) - strict suspend then fails with -EBUSY.  Real
-	 * timeouts still fire; the wait is bounded by WAIT_TIMEOUT_DELAY. */
-	ret = osal_wait_timeout_uninterruptible(&job->wait,
+	ret = osal_wait_timeout_interruptible(&job->wait,
 				 get_job_wait_cond_func, job,
 				 WAIT_TIMEOUT_DELAY);
 
@@ -1056,60 +1050,86 @@ int vpu_dev_isr_sched(int irq, void *param)
 	return ret;
 }
 
-/*
- * PM domain gate over the per-device clock bundles.
- *
- * Suspend path (after vpu_dev_suspend_strict drained all hardware work):
- * each bundle that is currently on gets force-disabled and remembered
- * (vc_clk_bundle_pm_gate takes the bundle lock, so a concurrent runtime
- * on/off cannot interleave).  The CCF enable counts drop to zero, so the
- * shared clocks (bus, src0) actually stop once the last bundle releases
- * them - no manager-side refcount or snapshot machinery is needed.
- *
- * Resume path: re-enable exactly the bundles that were on.  Shared clocks
- * come back as soon as the first bundle re-enables them; codec-specific
- * restoration (coda9 firmware re-download etc.) is the caller's business.
- *
- * While gated, vc_clk_bundle_on() rejects new users, so a straggling
- * enable cannot resurrect the domain behind PM's back.
- */
-int vpu_pm_gate_domain(struct vpu_manager *manager)
+int vpu_combo_clk_enable(struct vpu_manager *manager)
 {
-	int i;
+	int ref;
 
-	if (!manager)
+	if (!manager) {
+		vpu_err("combo clk enable failed: manager is null\n");
 		return -1;
-	if (manager->domain_gated)
-		return 0;
-
-	for (i = 0; i < VPU_DEVICE_BUTT; i++) {
-		struct vpu_dev *vpu = manager->sub_devices[i];
-
-		if (!vpu)
-			continue;
-		vc_clk_bundle_pm_gate(&vpu->clk_bundle);
 	}
-	manager->domain_gated = true;
+
+
+	if (!manager->combo_axi_clk || !manager->combo_apb_clk) {
+		vpu_err("combo clk enable failed: axi=%p apb=%p\n",
+			manager->combo_axi_clk, manager->combo_apb_clk);
+		return -1;
+	}
+
+	osal_spin_lock(&manager->combo_clk_spin_lock);
+	ref = osal_atomic_inc_return(&manager->combo_clk_ref);
+	if (ref == 1) {
+		osal_clk_enable(manager->combo_axi_clk);
+		osal_clk_enable(manager->combo_apb_clk);
+
+		if (!osal_clk_is_enabled(manager->combo_axi_clk) ||
+		    !osal_clk_is_enabled(manager->combo_apb_clk)) {
+			vpu_err("combo clk enable failed: axi_en=%d apb_en=%d\n",
+				osal_clk_is_enabled(manager->combo_axi_clk),
+				osal_clk_is_enabled(manager->combo_apb_clk));
+			if (osal_clk_is_enabled(manager->combo_apb_clk))
+				osal_clk_disable(manager->combo_apb_clk);
+			if (osal_clk_is_enabled(manager->combo_axi_clk))
+				osal_clk_disable(manager->combo_axi_clk);
+			osal_atomic_dec(&manager->combo_clk_ref);
+			osal_spin_unlock(&manager->combo_clk_spin_lock);
+			return -1;
+		}
+	}
+	vpu_debug(DEBUG_DEVICE, "combo clk enable ref=%d axi_en=%d apb_en=%d\n",
+		ref, osal_clk_is_enabled(manager->combo_axi_clk),
+		osal_clk_is_enabled(manager->combo_apb_clk));
+	osal_spin_unlock(&manager->combo_clk_spin_lock);
+
 	return 0;
 }
 
-int vpu_pm_ungate_domain(struct vpu_manager *manager)
+int vpu_combo_clk_disable(struct vpu_manager *manager)
 {
-	int i;
+	int ref;
 
-	if (!manager)
+	if (!manager) {
+		vpu_err("combo clk disable failed: manager is null\n");
 		return -1;
-	if (!manager->domain_gated)
-		return 0;
-
-	for (i = 0; i < VPU_DEVICE_BUTT; i++) {
-		struct vpu_dev *vpu = manager->sub_devices[i];
-
-		if (!vpu)
-			continue;
-		vc_clk_bundle_pm_restore(&vpu->clk_bundle);
 	}
-	manager->domain_gated = false;
+
+	if (!manager->combo_axi_clk || !manager->combo_apb_clk) {
+		vpu_err("combo clk disable failed: axi=%p apb=%p\n",
+			manager->combo_axi_clk, manager->combo_apb_clk);
+		return -1;
+	}
+
+	osal_spin_lock(&manager->combo_clk_spin_lock);
+	ref = osal_atomic_read(&manager->combo_clk_ref);
+	if (ref <= 0) {
+		vpu_err("combo clk disable ignored: ref=%d\n", ref);
+		osal_spin_unlock(&manager->combo_clk_spin_lock);
+		return 0;
+	}
+
+	ref = osal_atomic_dec_return(&manager->combo_clk_ref);
+	if (ref == 0) {
+		if (manager->combo_axi_clk && osal_clk_is_enabled(manager->combo_axi_clk))
+			osal_clk_disable(manager->combo_axi_clk);
+
+		if (manager->combo_apb_clk && osal_clk_is_enabled(manager->combo_apb_clk))
+			osal_clk_disable(manager->combo_apb_clk);
+	}
+	vpu_debug(DEBUG_DEVICE, "combo clk disable ref=%d axi_en=%d apb_en=%d\n",
+		ref, osal_clk_is_enabled(manager->combo_axi_clk),
+		osal_clk_is_enabled(manager->combo_apb_clk));
+	osal_spin_unlock(&manager->combo_clk_spin_lock);
+
 	return 0;
 }
 
@@ -1211,12 +1231,11 @@ int vpu_dev_probe(struct vpu_dev *vpu,
 	const char *work_name = NULL;
 	const char *isr_name = NULL;
 
-	/* Prepare exactly the clocks this device's bundle enables.  Every
-	 * handle the bundle holds (private AND shared) needs its own prepare
-	 * before clk_enable - the CCF prepare count is per-handle.  Clocks
-	 * acquired by other nodes (e.g. the vc_drv node) are separate handles
-	 * prepared by their owners. */
-	vc_clk_bundle_prepare(&vpu->clk_bundle);
+	if (vpu->vpu_clk)
+		osal_clk_prepare(vpu->vpu_clk);
+
+	if (vpu->vpu_apb_clk)
+		osal_clk_prepare(vpu->vpu_apb_clk);
 
 	if(vpu->var->device_type == VPU_DEVICE_VEPU) {
 		work_name = "vepu_work";
@@ -1284,10 +1303,12 @@ int vpu_dev_remove(struct vpu_dev *vpu)
 	if (vpu->hw_ops->exit)
 		vpu->hw_ops->exit(vpu);
 
-	vc_clk_bundle_unprepare(&vpu->clk_bundle);
+	if (vpu->vpu_clk)
+		osal_clk_unprepare(vpu->vpu_clk);
+
+	if (vpu->vpu_apb_clk)
+		osal_clk_unprepare(vpu->vpu_apb_clk);
 	vpu_detach_workqueue(vpu);
-	/* worker/isr threads are gone now; the bundle lock is last to die */
-	vc_clk_bundle_deinit(&vpu->clk_bundle);
 	//device_init_wakeup(vpu->dev, false);
 	return 0;
 }
@@ -1318,37 +1339,6 @@ void vpu_dev_suspend(struct vpu_manager *manager)
 			}
 	}
 	vpu_log("suspend success\n");
-}
-
-/*
- * Strict drain for system suspend: unlike vpu_dev_suspend(), a job-count
- * timeout is an error.  Callers (vc_drv PM) use the return value to abort
- * the suspend so no clocks are gated while hardware is still running.
- * OSAL_EBUSY (-16) matches linux -EBUSY so the PM core treats it as "busy".
- */
-int vpu_dev_suspend_strict(struct vpu_manager *manager)
-{
-	int ret;
-	int i;
-
-	if (!manager)
-		return 0;
-
-	for (i = 0; i < VPU_DEVICE_BUTT; i++) {
-		struct vpu_dev *vpu = manager->sub_devices[i];
-
-		if (!vpu)
-			continue;
-
-		ret = osal_wait_timeout_interruptible(&vpu->suspend_wait,
-			vpu_job_cond_func, vpu, VPU_WORK_TIMEOUT_DELAY);
-		if (ret <= 0) {
-			vpu_err("dev %d busy at suspend: %d jobs running\n",
-				i, osal_atomic_read(&vpu->job_count));
-			return OSAL_EBUSY;
-		}
-	}
-	return 0;
 }
 
 int vpu_remove_driver(struct vpu_manager *manager, int i)

@@ -8,7 +8,6 @@
  */
 
 #include "vpu_common.h"
-#include "vc_clk_bundle.h"
 #include "sys.h"
 #include "drv_venc.h"
 
@@ -793,16 +792,31 @@ static int venc_reset(struct vpu_dev *vpu)
 
 static int venc_clk_on(struct vpu_dev *vpu)
 {
-	/* Whole bundle: bus (clk_axi_video_codec, shared with jpeg via CCF)
-	 * + core (clk_vc_src0, shared) + apb (clk_apb_h264c, private).
-	 * coda9 cannot gate per frame (dual-OS small core), so callers hold
-	 * this for the whole session. */
-	return vc_clk_bundle_on(&vpu->clk_bundle);
+	int ret;
+
+	ret = vpu_combo_clk_enable(vpu->manager);
+	if (ret)
+		return ret;
+
+	if (vpu->vpu_clk)
+		osal_clk_enable(vpu->vpu_clk);
+
+	if (vpu->vpu_apb_clk)
+		osal_clk_enable(vpu->vpu_apb_clk);
+
+	return 0;
 }
 
 static int venc_clk_off(struct vpu_dev *vpu)
 {
-	return vc_clk_bundle_off(&vpu->clk_bundle);
+	if (vpu->vpu_clk && osal_clk_is_enabled(vpu->vpu_clk))
+		osal_clk_disable(vpu->vpu_clk);
+
+	if (vpu->vpu_apb_clk && osal_clk_is_enabled(vpu->vpu_apb_clk))
+		osal_clk_disable(vpu->vpu_apb_clk);
+
+	vpu_combo_clk_disable(vpu->manager);
+	return 0;
 }
 
 static int venc_set_freq(struct vpu_dev *vpu, struct vpu_job *vpu_job)
@@ -1202,23 +1216,7 @@ struct vpu_dev *venc_probe(struct dev_info *vepu_io, struct vpu_manager *manager
 	vpu->sbm_ctx.mmu_reg_base = enc->reg_mmu;
 	vpu->sbm_ctx.s_sbm_irq = vepu_io->sbm_irq;
 	vpu->sbm_ctx.sbm_reg_base = vepu_io->sbm_reg_base;
-	/*
-	 * Clock bundle (cv190x roles):
-	 *   bus  = clk_axi_video_codec  (shared with jpeg via CCF enable count)
-	 *   core = clk_vc_src0          (shared with jpeg via CCF enable count)
-	 *         + clk_h264c           (CODA9 core, private; optional - DT
-	 *                                without it just yields a NULL add)
-	 *   apb  = clk_apb_h264c        (private)
-	 * The legacy vpu_clk/vpu_apb_clk aliases stay NULL/private; the bundle
-	 * is authoritative.  Platform glue (vpu_dev.c) passes the shared bus
-	 * clock through dev_info.
-	 */
-	vc_clk_bundle_init(&vpu->clk_bundle);
-	vc_clk_bundle_add(&vpu->clk_bundle, VC_CLK_BUS, vepu_io->combo_axi_clk);
-	vc_clk_bundle_add(&vpu->clk_bundle, VC_CLK_CORE, vepu_io->clk);
-	vc_clk_bundle_add(&vpu->clk_bundle, VC_CLK_CORE, vepu_io->h264c_clk);
-	vc_clk_bundle_add(&vpu->clk_bundle, VC_CLK_APB, vepu_io->vpu_apb_clk);
-	vpu->vpu_clk = NULL;
+	vpu->vpu_clk = vepu_io->clk;
 	vpu->vpu_apb_clk = vepu_io->vpu_apb_clk;
 
 	ret = vpu_dev_probe(vpu, manager);

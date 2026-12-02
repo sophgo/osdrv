@@ -14,7 +14,7 @@
  * vi_ip_comm.h gateway that pulled in chip-specific types unnecessarily.
  */
 
-#if defined(__KERNEL__) || defined(CONFIG_KERNEL_RHINO) || defined(CONFIG_KERNEL_RTT)
+#if defined(__KERNEL__) || defined(CONFIG_KERNEL_RHINO)
 #  include "osal.h"            /* u32 etc. */
 #  include "isp/vi_tun_cfg.h"  /* 84 union reg_* (kernel -I = uapi/, needs isp/ prefix) */
 #else

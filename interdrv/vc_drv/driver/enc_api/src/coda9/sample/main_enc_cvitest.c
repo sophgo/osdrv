@@ -28,10 +28,6 @@
 #include "cvi_enc_internal.h"
 #include "coda9/coda9.h"
 #include "coda9/coda9_regdefine.h"
-/* coda9_vpu_bridge.h cannot be included here: its vc_cfg.h enums clash with
- * cvi_enc_rc.h (via vpuapi.h) and its RemapReadReg macro clashes with
- * cvi_vc_drv.h. Declare only the PM bitcode-cache hook. */
-extern void coda9_cache_bitcode(const Uint16 *code, Uint32 size_in_word);
 #include <base_cb.h>
 #include <vi_cb.h>
 #include <vpss_cb.h>
@@ -648,12 +644,6 @@ static int initEncOneFrame(stTestEncoder *pTestEnc, TestEncConfig *pEncConfig)
 	pTestEnc->productId = VPU_GetProductId(coreIdx);
 
 	start_time = cviGetCurrentTime();
-
-	/* Cache the bitcode before the buffer below is freed: after a system
-	 * suspend the BIT firmware is lost (clocks gated) and must be
-	 * re-downloaded from kernel memory; userspace tasks are frozen at
-	 * resume time so the firmware file cannot be re-read then. */
-	coda9_cache_bitcode(pEncCfg->pusBitCode, pEncCfg->sizeInWord);
 
 	ret = VPU_InitWithBitcode(coreIdx, pEncCfg->pusBitCode,
 				  pEncCfg->sizeInWord);
@@ -3141,19 +3131,15 @@ static void cviCloseVpuEnc(stTestEncoder *pTestEnc)
 
 	if (pTestEnc->handle)
 		VPU_EncClose(pTestEnc->handle);
+	/* ENC_SEQ_END has already finalized the last sequence. Avoid adding a
+	 * second sleep transition immediately before the VDI context is freed. */
 	if (VPU_GetCoreTaskNum(coreIdx) > 1) {
 		CoreSleepWake(coreIdx, 1);
 	} else {
-		/* WAIT_INIT so a later VPU_Init re-boots the core from
-		 * scratch, as the pre-refcount ko always did.  The venc
-		 * bundle is intentionally left held at close - gating it
-		 * here has wedged the machine on every on-target attempt
-		 * (see coda9_skip_clk_disable in coda9_vpu_bridge.c);
-		 * suspend/resume gates it safely through the PM quiesce
-		 * path instead. */
 		VPU_SetCoreStatus(coreIdx, CORE_STATUS_WAIT_INIT);
-		CVI_VC_TRACE("CODA9_TRACE: final encoder sequence closed coreIdx=%d\n",
-			     coreIdx);
+		CVI_VC_TRACE("CODA9_TRACE: final encoder sequence closed coreIdx=%d pc=0x%x codeRun=0x%x\n",
+			coreIdx, VpuReadReg(coreIdx, BIT_CUR_PC),
+			VpuReadReg(coreIdx, BIT_CODE_RUN));
 	}
 
 	if (pEncOP->bitstreamFormat == STD_AVC) {

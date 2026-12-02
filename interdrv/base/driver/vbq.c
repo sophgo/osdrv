@@ -57,7 +57,7 @@ s32 base_fill_videoframe2buffer(mmf_chn_s chn, const video_frame_info_s *frame,
 	buf->compress_mode = frame->video_frame.compress_mode;
 	buf->compress_expand_addr = frame->video_frame.ext_phy_addr;
 	buf->frame_flag = 0;
-	osal_memset(&buf->frame_crop, 0, sizeof(buf->frame_crop));
+	memset(&buf->frame_crop, 0, sizeof(buf->frame_crop));
 
 	for (i = 0; i < NUM_OF_PLANES; ++i) {
 		if (i >= vbcalconfig.plane_num) {
@@ -474,7 +474,7 @@ int32_t base_get_frame_info(pixel_format_e fmt, size_s size, struct video_buffer
 	common_getpicbufferconfig(size.width, size.height, fmt, DATA_BITWIDTH_8
 		, COMPRESS_MODE_NONE, align, &vbcalconfig);
 
-	osal_memset(buf, 0, sizeof(*buf));
+	memset(buf, 0, sizeof(*buf));
 	buf->size = size;
 	buf->pixel_format = fmt;
 	for (i = 0; i < vbcalconfig.plane_num; ++i) {

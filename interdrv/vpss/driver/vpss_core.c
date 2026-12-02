@@ -173,8 +173,8 @@ int vpss_core_init(struct vpss_core *core, osal_platform_device *pdev,
 	core->start_cnt = 0;
 	core->int_cnt = 0;
 	core->data = NULL;
-	osal_memset(&core->intr_status, 0, sizeof(core->intr_status));
-	osal_memset(&core->cfg, 0, sizeof(core->cfg));
+	memset(&core->intr_status, 0, sizeof(core->intr_status));
+	memset(&core->cfg, 0, sizeof(core->cfg));
 	core->ext_task = (core->id == EXT_TASK_VPSS_INDEX);
 	/* cmdq buffer allocated at driver load for vpss2 (the cmdq executor) */
 	if (core->support_rdma && core->ext_task) {

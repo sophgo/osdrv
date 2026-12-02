@@ -55,13 +55,49 @@ static struct device *g_venc_dev;
 #else
 #define VC_DEV_LOG(fmt, args...) do {} while (0)
 #endif
-static const struct of_device_id vpu_venc_dt_match[] = {
-	{
-		.compatible = "cvitek,encoder-bke",
-		.data = NULL,
-	},
-	{},
-};
+static osal_clk *dev_venc_get_optional_clk(osal_platform_device *pdev,
+						   const char *name)
+{
+	osal_clk *clk;
+
+	clk = osal_platform_get_clk_byname(pdev, name);
+	if (!clk)
+		dev_info(&((struct platform_device *)pdev->dev)->dev,
+			 "optional vepu clk %s not found\n", name);
+	else
+		dev_info(&((struct platform_device *)pdev->dev)->dev,
+			 "optional vepu clk %s acquired %p\n", name, clk);
+
+	return clk;
+}
+
+static int dev_venc_pin_clk(struct device *dev, osal_clk *clk,
+			    const char *name, bool *pinned)
+{
+	int ret;
+
+	if (!clk || !clk->clk)
+		return -EINVAL;
+
+	ret = clk_prepare_enable((struct clk *)clk->clk);
+	if (ret) {
+		dev_err(dev, "failed to keep %s enabled: %d\n", name, ret);
+		return ret;
+	}
+
+	*pinned = true;
+	dev_info(dev, "Palladium clock %s pinned on\n", name);
+	return 0;
+}
+
+static void dev_venc_unpin_clk(osal_clk *clk, bool *pinned)
+{
+	if (!*pinned)
+		return;
+
+	clk_disable_unprepare((struct clk *)clk->clk);
+	*pinned = false;
+}
 
 static void dev_venc_map_pld_es_dump(struct device *dev,
 				      struct dev_info *io_info)
@@ -192,22 +228,34 @@ static int dev_venc_probe(osal_platform_device *pdev)
 		goto failed;
 	}
 
-	/* Shared domain clock (clk_axi_video_codec); listed by both codec
-	 * nodes in DT, the CCF aggregates the enable count. */
-	io_info->combo_axi_clk = osal_clk_get(dev, "clk_axi_video_codec");
-	if (!io_info->combo_axi_clk)
-		dev_info(dev, "can't get shared vepu bus clk clk_axi_video_codec\n");
+	io_info->h264c_clk = dev_venc_get_optional_clk(pdev, "clk_h264c");
+	if (io_info->keep_clocks_on && !io_info->h264c_clk) {
+		dev_err(dev, "Palladium requires clk_h264c\n");
+		ret = -ENODEV;
+		goto failed;
+	}
 
-	/* CODA9 core clock (clk_h264c), private to the venc node.  Optional:
-	 * older DT may not list it - vc_clk_bundle_add() skips NULL and the
-	 * CCF keeps CLK_IS_CRITICAL clocks enabled anyway. */
-	io_info->h264c_clk = osal_clk_get(dev, "clk_h264c");
-	if (!io_info->h264c_clk)
-		dev_info(dev, "can't get vepu core clk clk_h264c\n");
+	if (io_info->keep_clocks_on) {
+		ret = dev_venc_pin_clk(dev, io_info->clk,
+				       "clk_vc_src0",
+				       &io_info->clk_pinned);
+		if (ret)
+			goto failed;
+		ret = dev_venc_pin_clk(dev, io_info->vpu_apb_clk,
+				       "clk_apb_h264c",
+				       &io_info->vpu_apb_clk_pinned);
+		if (ret)
+			goto failed;
+		ret = dev_venc_pin_clk(dev, io_info->h264c_clk, "clk_h264c",
+				       &io_info->h264c_clk_pinned);
+		if (ret)
+			goto failed;
+	}
 
-	dev_info(dev, "venc resources irq=%d sbm_irq=%d clk=%p apb=%p\n",
+	dev_info(dev, "venc resources irq=%d sbm_irq=%d clk=%p apb=%p h264c=%p keep_on=%d\n",
 		io_info->vpu_irq, io_info->sbm_irq, io_info->clk,
-		io_info->vpu_apb_clk);
+		io_info->vpu_apb_clk, io_info->h264c_clk,
+		io_info->keep_clocks_on);
 
 	if (io_info->sbm_irq < 0) {
 		dev_err(dev, "No interrupt resource found\n");
@@ -217,6 +265,11 @@ static int dev_venc_probe(osal_platform_device *pdev)
 	return 0;
 failed:
 	if (io_info) {
+		dev_venc_unpin_clk(io_info->h264c_clk,
+				   &io_info->h264c_clk_pinned);
+		dev_venc_unpin_clk(io_info->vpu_apb_clk,
+				   &io_info->vpu_apb_clk_pinned);
+		dev_venc_unpin_clk(io_info->clk, &io_info->clk_pinned);
 		if (io_info->h264c_clk) {
 			osal_platform_put_clk(pdev, io_info->h264c_clk);
 			io_info->h264c_clk = NULL;
@@ -228,10 +281,6 @@ failed:
 		if (io_info->clk) {
 			osal_platform_put_clk(pdev, io_info->clk);
 			io_info->clk = NULL;
-		}
-		if (io_info->combo_axi_clk) {
-			osal_clk_put(&pdev->dev, io_info->combo_axi_clk);
-			io_info->combo_axi_clk = NULL;
 		}
 	}
 	if (g_vepu_io_info == io_info)
@@ -250,15 +299,17 @@ static int dev_venc_remove(osal_platform_device *pdev)
 	if (!io_info)
 		return 0;
 
+	dev_venc_unpin_clk(io_info->h264c_clk,
+			   &io_info->h264c_clk_pinned);
+	dev_venc_unpin_clk(io_info->vpu_apb_clk,
+			   &io_info->vpu_apb_clk_pinned);
+	dev_venc_unpin_clk(io_info->clk, &io_info->clk_pinned);
 	if (io_info->h264c_clk)
 		osal_platform_put_clk(pdev, io_info->h264c_clk);
 	if (io_info->vpu_apb_clk)
 		osal_platform_put_clk(pdev, io_info->vpu_apb_clk);
 	if (io_info->clk)
 		osal_platform_put_clk(pdev, io_info->clk);
-	if (io_info->combo_axi_clk)
-		osal_platform_put_clk(pdev, io_info->combo_axi_clk);
-
 	if (g_vepu_io_info == io_info)
 		g_vepu_io_info = NULL;
 	osal_platform_set_drvdata(pdev, NULL);
@@ -309,32 +360,11 @@ static int dev_jpu_probe(osal_platform_device *pdev)
 	if (!io_info->vpu_apb_clk)
 		dev_info(dev, "can't get jpu apb clk\n");
 
-	/* Shared domain clocks (clk_axi_video_codec + clk_vc_src0): listed
-	 * by this node too, so the CCF enable count aggregates them with the
-	 * venc bundle.  Optional - chips where src0 is venc-private leave
-	 * these NULL and the jpu bundle just has its own clocks. */
-	io_info->combo_axi_clk = osal_clk_get(dev, "clk_axi_video_codec");
-	if (!io_info->combo_axi_clk)
-		dev_info(dev, "can't get jpu shared bus clk (optional)\n");
-	io_info->shared_src0_clk = osal_clk_get(dev, "clk_vc_src0");
-	if (!io_info->shared_src0_clk)
-		dev_info(dev, "can't get jpu shared src0 clk (optional)\n");
-
-	/* JPEG core gate (clk_jpeg).  Mandatory on cv190x: the JPEG register
-	 * file sits behind this gate, so probe-time access hangs without it
-	 * once the VC clocks are no longer CLK_IS_CRITICAL. */
-	io_info->jpeg_clk = osal_platform_get_clk_byname(pdev, "clk_jpeg");
-	if (!io_info->jpeg_clk) {
-		dev_err(dev, "can't get jpu core clk clk_jpeg\n");
-		ret = -ENODEV;
-		goto failed;
-	}
-
-	dev_info(dev, "jpu reg mapped: virt-addr(%p).\n", io_info->reg_base);
+	dev_info(dev, "jpeg resources irq=%d reg=%p clk=%p apb=%p\n",
+		 io_info->vpu_irq, io_info->reg_base, io_info->clk,
+		 io_info->vpu_apb_clk);
 	return 0;
 failed:
-	if (io_info->jpeg_clk)
-		osal_platform_put_clk(pdev, io_info->jpeg_clk);
 	if (io_info->vpu_apb_clk)
 		osal_platform_put_clk(pdev, io_info->vpu_apb_clk);
 	if (io_info->clk)
@@ -348,15 +378,12 @@ static int dev_jpu_remove(osal_platform_device *pdev)
 {
 	struct dev_info *io_info = osal_platform_get_drvdata(pdev);
 
-	if (io_info->combo_axi_clk)
-		osal_platform_put_clk(pdev, io_info->combo_axi_clk);
-	if (io_info->shared_src0_clk)
-		osal_platform_put_clk(pdev, io_info->shared_src0_clk);
-	if (io_info->jpeg_clk)
-		osal_platform_put_clk(pdev, io_info->jpeg_clk);
+	if (!io_info)
+		return 0;
 	if (io_info->clk)
 		osal_platform_put_clk(pdev, io_info->clk);
-	
+	if (io_info->vpu_apb_clk)
+		osal_platform_put_clk(pdev, io_info->vpu_apb_clk);
 	if (g_jpu_io_info == io_info)
 		g_jpu_io_info = NULL;
 	osal_platform_set_drvdata(pdev, NULL);
@@ -373,12 +400,16 @@ static osal_platform_driver jpu_driver = {
 int vpu_dev_register(osal_platform_device *pdev) {
 	struct device *dev;
 	int ret;
+	struct vc_drv_device *vdev;
 
 	if (!pdev) {
 		pr_err("invalid param\n");
 		return -EINVAL;
 	}
 	dev = &((struct platform_device *)pdev->dev)->dev;
+	vdev = osal_platform_get_drvdata(pdev);
+	if (!vdev)
+		return -EINVAL;
 	ret = osal_platform_driver_register(&venc_driver);
 	if (ret) {
 		dev_info(dev, "vepu register fail\n");
@@ -398,13 +429,7 @@ int vpu_dev_register(osal_platform_device *pdev) {
 		return ret;
 	}
 #endif
-		/*
-	 * Shared clocks (clk_axi_video_codec / clk_vc_src0) are declared by
-	 * both codec nodes in DT and land in each dev_info via dev_venc_probe /
-	 * dev_jpu_probe; the CCF enable count arbitrates the physical gate, so
-	 * the manager no longer takes them as parameters.
-	 */
-	ret = vpu_manager_init(g_vepu_io_info, g_jpu_io_info);
+	ret = vpu_manager_init(g_vepu_io_info, g_jpu_io_info, vdev->vpu_axi_clk, vdev->vpu_combo_apb_clk);
 	if (ret) {
 		vpu_manager_remove();
 #ifdef BKE_JPU_ENABLE

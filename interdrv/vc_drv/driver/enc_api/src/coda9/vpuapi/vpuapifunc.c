@@ -1683,10 +1683,6 @@ void LeaveVcodecLock(Uint32 core_idx)
 
 	CoreSleepWake(core_idx, 1);
 
-	/* The disable request is intercepted by coda9_skip_clk_disable in
-	 * coda9_vpu_bridge.c (default on: the venc bundle is held for the
-	 * whole session because a real runtime gate write has wedged the
-	 * machine on every on-target attempt), so this is safe either way. */
 	vdi_set_clock_gate(core_idx, CLK_DISABLE);
 	vdi_vcodec_unlock(core_idx);
 }

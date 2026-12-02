@@ -1,6 +1,0 @@
-config CVI_OSDRV_SYS_ENABLE
-    bool "Build sys driver"
-    depends on CVI_OSDRV_ENABLE
-    default y
-    help
-      Build the OSDRV sys kernel driver.

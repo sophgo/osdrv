@@ -241,8 +241,6 @@ void *drv_venc_get_chn_wait(venc_chn venc_chn);
 int drv_venc_dual_os_chn_check(venc_chn ve_chn);
 int drv_venc_set_chn_suspend(void);
 int drv_venc_set_chn_resume(void);
-int drv_venc_sbm_pause_for_suspend(int timeout_ms);
-void drv_venc_sbm_resume_from_suspend(void);
 int drv_venc_check_chn_is_working(venc_chn ve_chn);
 int drv_venc_cb_vpss_sbm_pos(int y_pos, int uv_pos);
 /*int drv_venc_set_bh_hwcfg(venc_chn ve_chn, const struct venc_backhoe_hwcfg *phw_cfg);

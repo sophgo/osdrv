@@ -94,6 +94,7 @@ build_config:
     - driver/enc_api/src/coda9/vpuapi/
     - driver/enc_api/src/coda9/vpuapi/coda9/
     - driver/enc_api/src/coda9/vdi/
+    - driver/enc_api/src/coda9/vdi/linux/
     - driver/enc_api/src/coda9/vdi/driver/
     - driver/enc_api/src/coda9/rcKernel/
     - driver/enc_api/src/coda9/rcKernel/cvi_float_point/
@@ -109,7 +110,6 @@ build_config:
     - ../include/chip/cv190x/kapi
     - ../include/common/uapi
     - ../include/common/kapi
-    - ../include/common/comm
     - ../osal/include
   include:
     - platform/alios
@@ -145,6 +145,7 @@ source_file:
   - driver/enc_api/src/coda9/cvi/*.c ? <ENABLE_CODA988_ENC>
   - driver/enc_api/src/coda9/rcKernel/*.c ? <ENABLE_CODA988_ENC>
   - driver/enc_api/src/coda9/rcKernel/cvi_float_point/*.c ? <ENABLE_CODA988_ENC>
+  - driver/enc_api/src/coda9/vdi/alios/*.c ? <ENABLE_CODA988_ENC>
   - driver/enc_api/src/coda9/vdi/*.c ? <ENABLE_CODA988_ENC>
   - driver/enc_api/src/coda9/vpuapi/*.c ? <ENABLE_CODA988_ENC>
   - driver/enc_api/src/coda9/vpuapi/coda9/*.c ? <ENABLE_CODA988_ENC>

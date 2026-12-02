@@ -182,10 +182,6 @@ MODULE_PARM_DESC(coda9_pld_keep_clocks,
 		 "Keep Coda9 PLD clocks enabled until final VDI release");
 #endif
 
-/* Runtime clk-gating trace defined in coda9_vpu_bridge.c (module param
- * coda9_clk_trace). */
-extern bool coda9_clk_trace;
-
 static int cviVdiCfgReg(vdi_info_t *vdi, int core_idx);
 static int allocate_common_memory(unsigned long core_idx);
 static int free_common_memory(unsigned long core_idx);
@@ -629,9 +625,6 @@ int vdi_release(unsigned long core_idx)
 
 	if (vdi->vpu_fd != -1 && vdi->vpu_fd != 0x00) {
 #if CODA9_RESTORE_20260703
-		/* Safe even though runtime gating wedges the machine: the
-		 * disable request is intercepted by coda9_skip_clk_disable
-		 * in coda9_vpu_bridge.c (bundle held for the session). */
 		vdi_set_clock_gate(core_idx, CLK_DISABLE);
 #else
 		if (READ_ONCE(coda9_pld_keep_clocks)) {
@@ -1543,7 +1536,7 @@ int vdi_clear_memory(unsigned long core_idx, PhysicalAddress addr, int len)
 	vpudrv_buffer_t vdb;
 	unsigned long offset;
 
-	int pool_idx;
+	int i;
 
 #ifdef SUPPORT_MULTI_CORE_IN_ONE_DRIVER
 	core_idx = 0;
@@ -1557,9 +1550,9 @@ int vdi_clear_memory(unsigned long core_idx, PhysicalAddress addr, int len)
 
 	osal_memset(&vdb, 0x00, sizeof(vpudrv_buffer_t));
 
-	for (pool_idx = 0; pool_idx < MAX_VPU_BUFFER_POOL; pool_idx++) {
-		if (vdi->vpu_buffer_pool[pool_idx].inuse == 1) {
-			vdb = vdi->vpu_buffer_pool[pool_idx].vdb;
+	for (i = 0; i < MAX_VPU_BUFFER_POOL; i++) {
+		if (vdi->vpu_buffer_pool[i].inuse == 1) {
+			vdb = vdi->vpu_buffer_pool[i].vdb;
 			if (addr >= vdb.phys_addr &&
 			    addr < (vdb.phys_addr + vdb.size))
 				break;
@@ -1574,10 +1567,6 @@ int vdi_clear_memory(unsigned long core_idx, PhysicalAddress addr, int len)
 
 	offset = addr - (unsigned long)vdb.phys_addr;
 	osal_memset((void *)((unsigned long)vdb.virt_addr + offset), 0x00, len);
-	/* Same as vdi_write_memory: write back the dcache lines touched by the
-	 * memset so the VPU observes the cleared memory. */
-	vdi_flush_ion_cache(vdb.phys_addr + offset,
-		(void *)((unsigned long)vdb.virt_addr + offset), len);
 
 	return len;
 }
@@ -1608,7 +1597,7 @@ int vdi_write_memory(unsigned long core_idx, PhysicalAddress addr,
 	vdi_info_t *vdi;
 	vpudrv_buffer_t vdb;
 	PhysicalAddress offset;
-	int pool_idx;
+	int i;
 
 #ifdef SUPPORT_MULTI_CORE_IN_ONE_DRIVER
 	core_idx = 0;
@@ -1622,9 +1611,9 @@ int vdi_write_memory(unsigned long core_idx, PhysicalAddress addr,
 
 	osal_memset(&vdb, 0x00, sizeof(vpudrv_buffer_t));
 
-	for (pool_idx = 0; pool_idx < MAX_VPU_BUFFER_POOL; pool_idx++) {
-		if (vdi->vpu_buffer_pool[pool_idx].inuse == 1) {
-			vdb = vdi->vpu_buffer_pool[pool_idx].vdb;
+	for (i = 0; i < MAX_VPU_BUFFER_POOL; i++) {
+		if (vdi->vpu_buffer_pool[i].inuse == 1) {
+			vdb = vdi->vpu_buffer_pool[i].vdb;
 			if (addr >= vdb.phys_addr &&
 			    addr < (vdb.phys_addr + vdb.size)) {
 				break;
@@ -1641,11 +1630,6 @@ int vdi_write_memory(unsigned long core_idx, PhysicalAddress addr,
 	offset = addr - vdb.phys_addr;
 	swap_endian(core_idx, data, len, endian);
 	osal_memcpy((void *)((__u8 *)vdb.virt_addr + offset), data, len);
-	/* The VPU reads this buffer via DMA: write the CPU dcache lines touched
-	 * by the memcpy back to memory before the hardware (or the other core)
-	 * observes the data. */
-	vdi_flush_ion_cache(vdb.phys_addr + offset,
-			    (__u8 *)vdb.virt_addr + offset, len);
 
 	return len;
 }
@@ -1656,7 +1640,7 @@ int vdi_read_memory(unsigned long core_idx, PhysicalAddress addr,
 	vdi_info_t *vdi;
 	vpudrv_buffer_t vdb;
 	PhysicalAddress offset;
-	int pool_idx;
+	int i;
 #if DEBUG_MEMCPY
 	unsigned char *buf;
 #endif
@@ -1672,9 +1656,9 @@ int vdi_read_memory(unsigned long core_idx, PhysicalAddress addr,
 
 	osal_memset(&vdb, 0x00, sizeof(vpudrv_buffer_t));
 
-	for (pool_idx = 0; pool_idx < MAX_VPU_BUFFER_POOL; pool_idx++) {
-		if (vdi->vpu_buffer_pool[pool_idx].inuse == 1) {
-			vdb = vdi->vpu_buffer_pool[pool_idx].vdb;
+	for (i = 0; i < MAX_VPU_BUFFER_POOL; i++) {
+		if (vdi->vpu_buffer_pool[i].inuse == 1) {
+			vdb = vdi->vpu_buffer_pool[i].vdb;
 			if (addr >= vdb.phys_addr &&
 			    addr < (vdb.phys_addr + vdb.size))
 				break;
@@ -1687,14 +1671,9 @@ int vdi_read_memory(unsigned long core_idx, PhysicalAddress addr,
 
 	CVI_VC_TRACE(
 		"i = %d, addr = 0x%llX, phys_addr = 0x%llX, virt_addr = %p, data = 0x%p\n",
-		pool_idx, addr, vdb.phys_addr, (void *)vdb.virt_addr, data);
+		i, addr, vdb.phys_addr, (void *)vdb.virt_addr, data);
 
 	offset = addr - (unsigned long)vdb.phys_addr;
-	/* The VPU wrote this buffer via DMA: drop any stale CPU dcache lines
-	 * for the range before reading, so the CPU fetches the hardware data
-	 * from memory. */
-	vdi_invalidate_ion_cache(vdb.phys_addr + offset,
-		(__u8 *)vdb.virt_addr + offset, len);
 
 #if DEBUG_MEMCPY
 	__u8 *srcAddr;
@@ -2465,20 +2444,12 @@ int vdi_set_clock_gate(unsigned long core_idx, int enable)
 	}
 
 	// if clk is already on, return
-	if (enable && vdi_get_clock_gate(core_idx) == 1) {
-		if (READ_ONCE(coda9_clk_trace))
-			pr_info("CODA9_CLK: vdi_set_clock_gate enable CACHED (already on, no hw action) core=%lu\n",
-				core_idx);
+	if (enable && vdi_get_clock_gate(core_idx) == 1)
 		return 1;
-	}
 
 	// if clk is already off, return
-	if (!enable && vdi_get_clock_gate(core_idx) == 0) {
-		if (READ_ONCE(coda9_clk_trace))
-			pr_info("CODA9_CLK: vdi_set_clock_gate disable CACHED (already off, no hw action) core=%lu\n",
-				core_idx);
+	if (!enable && vdi_get_clock_gate(core_idx) == 0)
 		return 1;
-	}
 
 #if CODA9_RESTORE_20260703
 	info.core_idx = core_idx;
@@ -2492,10 +2463,6 @@ int vdi_set_clock_gate(unsigned long core_idx, int enable)
 	}
 
 	vdi->clock_state = enable;
-	if (READ_ONCE(coda9_clk_trace))
-		pr_info("CODA9_CLK: vdi_set_clock_gate hw %s done core=%lu state=%d ret=%d\n",
-			enable ? "ENABLE" : "DISABLE", core_idx,
-			vdi->clock_state, ret);
 	return ret;
 #else
 	/* Post-20260703 experiment: retain clocks until final release. */

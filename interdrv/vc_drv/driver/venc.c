@@ -2149,7 +2149,6 @@ static int _drv_venc_init_ctx_handle(void)
 		osal_mutex_init(&g_venc_chns_ctx->route_mutex);
 		osal_mutex_init(&g_venc_chns_ctx->stop_mutex);
 		osal_wait_init(&g_venc_chns_ctx->fbm_context.vb_wait);
-		osal_wait_init(&g_venc_chns_ctx->sbm_context.sbm_pause_wait);
 	}
 
 	return 0;
@@ -2215,7 +2214,6 @@ void drv_venc_deinit(void)
 	osal_mutex_destroy(&g_venc_chns_ctx->route_mutex);
 	osal_mutex_destroy(&g_venc_chns_ctx->stop_mutex);
 	osal_wait_destroy(&g_venc_chns_ctx->fbm_context.vb_wait);
-	osal_wait_destroy(&g_venc_chns_ctx->sbm_context.sbm_pause_wait);
 	if (g_venc_chns_ctx)
 		osal_vfree(g_venc_chns_ctx);
 	g_venc_chns_ctx = NULL;
@@ -6153,7 +6151,6 @@ int drv_venc_send_frame(venc_chn ve_chn, const video_frame_info_s *pst_frame,
 	if (p_chn_vars->chn_state == VENC_CHN_STATE_SUSPEND) {
 		osal_mutex_unlock(&p_chn_handle->chn_mutex);
 		if (p_chn_handle->sbm_state == VENC_SBM_STATE_FRM_RUN) {
-			DRV_VENC_ERR("VENC_CHN_STATE_SUSPEND drop frame\n");
 			sbm_venc_side_drop_one_frm(ve_chn,  &p_chn_handle->st_sbm_setting);
 		}
 		return DRV_ERR_VENC_BUSY;
@@ -6326,7 +6323,6 @@ int drv_venc_send_frame(venc_chn ve_chn, const video_frame_info_s *pst_frame,
 		if (ret <= 0) {
 			_drv_update_frc_src(p_chn_handle);
 			if (p_chn_handle->sbm_state == VENC_SBM_STATE_FRM_RUN) {
-				DRV_VENC_ERR("frc drop frame\n");
 				sbm_venc_side_drop_one_frm(ve_chn,  &p_chn_handle->st_sbm_setting);
 			}
 			p_chn_vars->u64_time_send_frame_us = 0;
@@ -9127,26 +9123,6 @@ static int venc_sbm_send_frame_thread(void *data)
 			break;
 
 		/*
-		 * PM suspend handshake: when a suspend is in progress, stop
-		 * touching SBM/coda9 hardware and ack, then sleep until resume.
-		 * Checked at the loop top only, so an in-flight picture always
-		 * finishes before we pause (suspend drains it separately).
-		 */
-		if (osal_atomic_read(&p_sbm_handle->sbm_pause_atomic)) {
-			osal_atomic_set(&p_sbm_handle->sbm_paused_atomic, 1);
-			osal_wait_wakeup(&p_sbm_handle->sbm_pause_wait);
-			while (osal_atomic_read(&p_sbm_handle->sbm_pause_atomic) &&
-			       !p_sbm_handle->sbm_exit &&
-			       !osal_kthread_should_stop()) {
-				osal_msleep(20);
-			}
-			osal_atomic_set(&p_sbm_handle->sbm_paused_atomic, 0);
-			if (p_sbm_handle->sbm_exit)
-				break;
-			continue;
-		}
-
-		/*
 		 * One VPSS push IRQ starts one encoder picture.  The producer and
 		 * consumer counters describe slices of that picture, not queued
 		 * pictures.  Treating push != pop as another frame re-submits the
@@ -9372,10 +9348,6 @@ static int venc_sbm_send_frame_thread(void *data)
 			ret = drv_venc_send_frame(p_chn_handle->ve_chn,
 				&p_chn_handle->st_video_frame_info, -1);
 			if (ret != 0) {
-				if (ret == DRV_ERR_VENC_BUSY) {
-					venc_cb_vpss_sbm_frm_done(
-							(void *)&p_chn_handle->ve_chn);
-				}
 				frame_failed = true;
 			}
 			venc_sbm_owner_mark_send_result(p_chn_handle->ve_chn, ret);
@@ -9857,8 +9829,7 @@ int drv_venc_cb_switch_chn(int venc_chn, u8 snr_num, u64 frm_num)
 		return ret;
 
 	osal_spin_lock(&p_sbm_handle->sbm_spin);
-	if (!p_chn_handle->chn_enable ||
-		p_chn_handle->p_chn_vars->chn_state == VENC_CHN_STATE_SUSPEND) {
+	if (!p_chn_handle->chn_enable) {
 		osal_spin_unlock(&p_sbm_handle->sbm_spin);
 		VENC_SBM_DBG("switch-reject chn=%d snr=%u frm=%llu reason=disabled\n",
 			venc_chn, snr_num, (unsigned long long)frm_num);
@@ -10010,11 +9981,8 @@ int sbm_venc_side_drop_one_frm(venc_chn ve_chn, struct venc_sbm_setting_s *pst_s
 	unsigned int u32_reg94;
 	unsigned int u32_reg90;
 	unsigned int u32_reg80;
-#ifdef ENABLE_CODA988_ENC
-	int used_hw_drop = 0;
-#else
 	int used_hw_drop = 1;
-#endif
+
 	DRV_VENC_DBG("ve_chn = %d\n", ve_chn);
 	reg = vc_lite_mmu_read_reg(REG_SBM, 0x00);
 
@@ -10395,9 +10363,11 @@ int drv_venc_get_hierarchicalqp(venc_chn ve_chn,
 
 int drv_venc_set_chn_suspend(void)
 {
+	venc_sbm_context *p_sbm_handle = NULL;
 	venc_chn_context *p_chn_handle = NULL;
 	int i = 0;
 
+	p_sbm_handle = get_sbm_ctx();
 	for (i = 0; i < VENC_MAX_CHN_NUM; i++) {
 		p_chn_handle = get_chn_handle(i);
 		if (p_chn_handle != NULL) {
@@ -10409,81 +10379,11 @@ int drv_venc_set_chn_suspend(void)
 			osal_mutex_unlock(&p_chn_handle->chn_mutex);
 		}
 	}
-	return 0;
-}
-
-/*
- * Pause the SBM worker and wait for the ack. Returns 0 on success,
- * -1 if the worker did not acknowledge within the timeout (either it
- * is stuck in the hardware path or it does not exist).
- * Call AFTER drv_venc_set_chn_suspend() and BEFORE touching SBM registers.
- */
-int drv_venc_sbm_pause_for_suspend(int timeout_ms)
-{
-	venc_sbm_context *p_sbm_handle = get_sbm_ctx();
-	int waited = 0;
-
-	if (!p_sbm_handle || !p_sbm_handle->p_sbm_enc_thread)
-		return 0;
-
-	osal_atomic_set(&p_sbm_handle->sbm_pause_atomic, 1);
-	while (!osal_atomic_read(&p_sbm_handle->sbm_paused_atomic) &&
-	       waited < timeout_ms) {
-		osal_msleep(10);
-		waited += 10;
+	if (p_sbm_handle->p_sbm_enc_thread) {
+		DRV_VENC_LOG("sbm suspend\n");
+		reset_sbm(1);
+		//venc_cb_vpss_sbm_reset(NULL);
 	}
-	if (!osal_atomic_read(&p_sbm_handle->sbm_paused_atomic)) {
-		DRV_VENC_ERR("sbm worker pause ack timeout (%d ms)\n", timeout_ms);
-		return -1;
-	}
-	DRV_VENC_LOG("sbm worker paused after %d ms\n", waited);
-	return 0;
-}
-
-void drv_venc_sbm_resume_from_suspend(void)
-{
-	venc_sbm_context *p_sbm_handle = get_sbm_ctx();
-
-	if (!p_sbm_handle)
-		return;
-
-	osal_atomic_set(&p_sbm_handle->sbm_pause_atomic, 0);
-	/* Worker clears sbm_paused_atomic itself on wakeup; also clear here so
-	 * back-to-back suspend/resume cycles cannot see a stale ack. */
-	osal_atomic_set(&p_sbm_handle->sbm_paused_atomic, 0);
-	osal_wait_wakeup(&p_sbm_handle->sbm_pause_wait);
-}
-
-/*
- * Quiesce the SBM block for PM suspend.  Must run AFTER the SBM worker is
- * paused (drv_venc_sbm_pause_for_suspend) and the job queues are drained,
- * i.e. when all codec hardware is idle.  With the venc bundle held:
- *  - mask every SBM interrupt source, so no pending/late IRQ can hit the
- *    unclocked SBM registers in hardirq context after the power-domain
- *    gate (silent bus hang on riscv), and
- *  - clear half-pushed frame state (reset_sbm).
- * The bundle hold is dropped unconditionally at the end (even when a live
- * session held it): PM tears the domain down right after, and
- * drv_venc_set_chn_resume() re-establishes the hold on resume/rollback,
- * which keeps the pm_gate snapshot clean (venc bundle always off there).
- */
-int drv_venc_sbm_quiesce_for_suspend(void)
-{
-	venc_sbm_context *p_sbm_handle = get_sbm_ctx();
-
-	if (!p_sbm_handle)
-		return 0;
-
-	if (sbm_combo_clk_enable()) {
-		DRV_VENC_ERR("quiesce: sbm combo clk enable failed\n");
-		return -1;
-	}
-
-	vc_sbm_irq_disable(SBM_IRQ_JPEGE_FRAME_DOEN_BIT);
-	vc_sbm_irq_disable(SBM_IRQ_FRAME_DOEN_BIT);
-	vc_sbm_irq_disable(SBM_IRQ_PUSH_BIT);
-	reset_sbm(1);
-	sbm_combo_clk_disable();
 	return 0;
 }
 
@@ -10494,15 +10394,7 @@ int drv_venc_set_chn_resume(void)
 	int i = 0;
 
 	p_sbm_handle = get_sbm_ctx();
-	if (!p_sbm_handle)
-		return -1;
 	if (p_sbm_handle->p_sbm_enc_thread) {
-		/* Clocks: on the normal resume path the power-domain restore
-		 * re-establishes the session hold the suspend gate dropped,
-		 * and on the suspend-abort rollback path the hold never left
-		 * (the quiesce bracket is refcount-balanced).  Either way the
-		 * bundle is on behind the register accesses below; do NOT
-		 * enable here - an extra hold would leak at thread exit. */
 		DRV_VENC_LOG("sbm resume set reg\n");
 		vc_set_sbm_reg(p_sbm_handle->cur_sbm_seting, 0);
 	}

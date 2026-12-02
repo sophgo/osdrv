@@ -205,13 +205,6 @@ typedef struct _venc_sbm_context {
 	uint8_t uv_pos;
 	uint8_t need_reset;
 	uint8_t sbm_clk_en;
-	/* PM suspend handshake: suspend asks the worker to pause
-	 * (sbm_pause_atomic=1); the worker acks once it is out of the hardware
-	 * path (sbm_paused_atomic=1). resume clears both and wakes the worker.
-	 * Atomics so the worker can poll them without holding the SBM mutex. */
-	osal_atomic sbm_pause_atomic;
-	osal_atomic sbm_paused_atomic;
-	osal_wait sbm_pause_wait;
 } venc_sbm_context;
 
 typedef struct _chan_info {

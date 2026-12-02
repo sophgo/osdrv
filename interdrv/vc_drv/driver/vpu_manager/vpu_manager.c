@@ -8,13 +8,12 @@
  */
 #include "vpu_debug.h"
 #include "vpu_common.h"
-#include "vc_clk_bundle.h"
 #include "vpu_manager.h"
 
 static struct vpu_manager g_vpu_manager;
 unsigned int vpu_dev_debug;
 
-int vpu_manager_init(struct dev_info *vepu_io, struct dev_info *jpu_io)
+int vpu_manager_init(struct dev_info *vepu_io, struct dev_info *jpu_io, osal_clk *axi_clk, osal_clk *combo_apb_clk)
 {
 	int ret = 0, i;
 	struct vpu_manager *manager = &g_vpu_manager;
@@ -30,6 +29,9 @@ int vpu_manager_init(struct dev_info *vepu_io, struct dev_info *jpu_io)
 	osal_memset(manager, 0, sizeof(*manager));
 	g_manager = manager;
 
+	manager->combo_axi_clk = axi_clk;
+	manager->combo_apb_clk = combo_apb_clk;
+
 	manager->jobqueue_cnt = VPU_DEVICE_BUTT;
 
 	for (i = 0; i < manager->jobqueue_cnt; i++) {
@@ -41,6 +43,9 @@ int vpu_manager_init(struct dev_info *vepu_io, struct dev_info *jpu_io)
 	}
 	osal_mutex_init(&manager->instance_lock);
 	OSAL_INIT_LIST_HEAD(&manager->instance_list);
+
+	osal_spin_lock_init(&manager->combo_clk_spin_lock);
+	osal_atomic_set(&manager->combo_clk_ref, 0);
 
 	if (vepu_io) {
 		venc_dev = venc_probe(vepu_io, manager);
@@ -84,6 +89,7 @@ int vpu_manager_remove(void)
 		osal_vfree(queue);
 	}
 	osal_mutex_destroy(&manager->instance_lock);
+	osal_spin_lock_destroy(&manager->combo_clk_spin_lock);
 	g_manager = NULL;
 	vpu_err("remove successs\n");
 	return 0;
@@ -102,67 +108,16 @@ int vpu_manager_suspend(void)
 	return 0;
 }
 
-int vpu_manager_suspend_strict(void)
-{
-	struct vpu_manager *manager = g_manager;
-
-	if (g_manager == NULL) {
-		vpu_err("server is null\n");
-		return 0;
-	}
-	return vpu_dev_suspend_strict(manager);
-}
-
-int vpu_manager_power_domain_suspend(void)
-{
-	struct vpu_manager *manager = g_manager;
-
-	if (!manager)
-		return 0;
-	return vpu_pm_gate_domain(manager);
-}
-
-int vpu_manager_power_domain_resume(void)
-{
-	struct vpu_manager *manager = g_manager;
-
-	if (!manager)
-		return 0;
-	return vpu_pm_ungate_domain(manager);
-}
-
-/*
- * Session-clock entry for the coda9 adapter (coda9_vpu_bridge).
- *
- * coda9 cannot gate per frame (dual-OS small core), so the adapter holds
- * the venc bundle for its whole session.  The bundle shares the bus and
- * src0 clocks with the jpu bundle via the CCF enable count; "available"
- * simply means the venc device exists and has clocks.
- */
 int sbm_combo_clk_enable(void)
 {
 	struct vpu_manager *manager = g_manager;
 
-	if (!manager || !manager->sub_devices[VPU_DEVICE_VEPU])
-		return -1;
-	return vc_clk_bundle_on(
-		&manager->sub_devices[VPU_DEVICE_VEPU]->clk_bundle);
+	return vpu_combo_clk_enable(manager);
 }
 
 int sbm_combo_clk_disable(void)
 {
 	struct vpu_manager *manager = g_manager;
 
-	if (!manager || !manager->sub_devices[VPU_DEVICE_VEPU])
-		return -1;
-	return vc_clk_bundle_off(
-		&manager->sub_devices[VPU_DEVICE_VEPU]->clk_bundle);
-}
-
-bool sbm_combo_clk_available(void)
-{
-	struct vpu_manager *manager = g_manager;
-
-	return manager && manager->sub_devices[VPU_DEVICE_VEPU] &&
-	       vc_clk_bundle_any(&manager->sub_devices[VPU_DEVICE_VEPU]->clk_bundle);
+	return vpu_combo_clk_disable(manager);
 }
