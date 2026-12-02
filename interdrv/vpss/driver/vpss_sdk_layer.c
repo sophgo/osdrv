@@ -194,6 +194,155 @@ void _clean_chn_vb_jobs(vpss_chn chn_id, struct vpss_grp_ctx *grp_ctx,
 		_release_vpss_doneq(&grp_ctx->vb_jobs.outs[chn_id]);
 }
 
+void _check_vpss_wait_vc(struct vpss_ctx *ctx)
+{
+	int i;
+	int sbm_en_num = 0;
+	int frm_en_num = 0;
+	int vpss_sbm_chn = 0;
+	int vpss_sbm_dev = 1;
+	struct vpss_cores *cores = osal_container_of(ctx, struct vpss_cores, ctx);
+
+	for (i = 0; i < VPSS_MAX_GRP_NUM; i++) {
+		if (!ctx->grp_ctx[i])
+			continue;
+		if (ctx->grp_ctx[i]->dev_id != vpss_sbm_dev)
+			continue;
+		if (ctx->grp_ctx[i]->chn_ctxs[vpss_sbm_chn].buf_wrap.enable)
+			sbm_en_num++;
+		else
+			frm_en_num++;
+	}
+
+	if (sbm_en_num > 1)
+		cores->sbm_wait_vc_done = true;
+
+	if (sbm_en_num && frm_en_num)
+		cores->sbm_wait_vc_done = true;
+}
+
+/*
+ * YT70+: count how many chn_ctx across all grps still reference the same
+ * sbm buffer (identified by its Y-plane phy_addr). Caller must hold ctx->lock
+ * so grp list is stable; per-chn sbm phy_addr is only cleared under its own
+ * grp lock, which is also held during set/destroy, so the scan is safe.
+ */
+static bool _sbm_buf_in_use(struct vpss_ctx *ctx, u64 phy_addr, vpss_grp self_grp, vpss_chn self_chn)
+{
+	vpss_grp g;
+	vpss_chn c;
+	struct vpss_grp_ctx *grp_ctx;
+	struct vpss_chn_ctx *chn_ctx;
+
+	if (!phy_addr)
+		return false;
+
+	for (g = 0; g < VPSS_MAX_GRP_NUM; g++) {
+		if (g == self_grp)
+			continue;
+		grp_ctx = ctx->grp_ctx[g];
+		if (!grp_ctx)
+			continue;
+		for (c = 0; c < VPSS_MAX_CHN_NUM; c++) {
+			if (c == self_chn && g == self_grp)
+				continue;
+			chn_ctx = &grp_ctx->chn_ctxs[c];
+			if (chn_ctx->sbm_ctx.phy_addr[0] == phy_addr)
+				return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * YT70+: release a chn's sbm buffer, but only when no other grp's chn still
+ * shares the same buffer. Caller must hold ctx->lock and the chn's own
+ * grp_ctx->lock.
+ */
+static void _release_sbm_buf(struct vpss_ctx *ctx, struct vpss_chn_ctx *chn_ctx,
+		vpss_grp grp_id, vpss_chn chn_id)
+{
+	u64 sbm_phy;
+
+	if (!chn_ctx->sbm_ctx.phy_addr[0])
+		return;
+
+	sbm_phy = chn_ctx->sbm_ctx.phy_addr[0];
+
+	/* detach first, then free only when no other grp's chn
+	 * still shares the same buffer. */
+	chn_ctx->sbm_ctx.phy_addr[0] = 0;
+	if (!_sbm_buf_in_use(ctx, sbm_phy, grp_id, chn_id)) {
+		if (chn_ctx->vb_pool != VB_INVALID_POOLID) {
+			/* YT70: release to vb pool if the block came from one, else ion. */
+			vb_blk blk = vb_phys_addr2handle(sbm_phy);
+
+			if (blk != VB_INVALID_HANDLE)
+				vb_release_block(blk);
+		} else {
+			base_ion_free(sbm_phy);
+		}
+	}
+}
+
+/*
+ * YT70+: try to share an existing sbm buffer from another grp whose chn has
+ * the same resolution. Returns true on success (caller can return directly),
+ * false if no sharable buffer found and a new allocation is needed.
+ * Caller must hold ctx->lock and the chn's own grp_ctx->lock.
+ */
+static bool _try_share_sbm_buf(struct vpss_ctx *ctx, struct vpss_grp_ctx *grp_ctx,
+		vpss_grp grp_id, vpss_chn chn_id)
+{
+	vpss_grp other_grp;
+	struct vpss_grp_ctx *other_grp_ctx;
+	struct vpss_chn_ctx *chn_ctx = &grp_ctx->chn_ctxs[chn_id];
+	struct vpss_chn_ctx *other_chn_ctx;
+	int i;
+
+	for (other_grp = 0; other_grp < VPSS_MAX_GRP_NUM; other_grp++) {
+		if (other_grp == grp_id)
+			continue;
+		if (!ctx->grp_ctx[other_grp])
+			continue;
+		other_grp_ctx = ctx->grp_ctx[other_grp];
+		if (!other_grp_ctx->chn_ctxs[chn_id].buf_wrap.enable)
+			continue;
+		if (!other_grp_ctx->chn_ctxs[chn_id].sbm_ctx.phy_addr[0])
+			continue;
+		/* same chn, same resolution -> share */
+		if (other_grp_ctx->chn_ctxs[chn_id].chn_attr.width
+				== chn_ctx->chn_attr.width
+			&& other_grp_ctx->chn_ctxs[chn_id].chn_attr.height
+				== chn_ctx->chn_attr.height) {
+			other_chn_ctx = &other_grp_ctx->chn_ctxs[chn_id];
+			for (i = 0; i < 3; i++) {
+				chn_ctx->sbm_ctx.phy_addr[i] = other_chn_ctx->sbm_ctx.phy_addr[i];
+				chn_ctx->sbm_ctx.stride[i] = other_chn_ctx->sbm_ctx.stride[i];
+			}
+			chn_ctx->sbm_ctx.sb_mode = SB_FREE_RUN;
+			if ((chn_ctx->vb_pool != VB_INVALID_POOLID)
+				&& (other_chn_ctx->vb_pool != VB_INVALID_POOLID)) {
+				vb_blk blk;
+				struct vb_s *vb;
+
+				blk = vb_phys_addr2handle(other_chn_ctx->sbm_ctx.phy_addr[0]);
+				vb = (struct vb_s *)(uintptr_t)blk;
+				osal_atomic_inc_return(&vb->usr_cnt);
+			}
+
+			_notify_vc_sb_mode(grp_id, chn_id, grp_ctx->online_from_isp, chn_ctx);
+			_check_vpss_wait_vc(ctx);
+			TRACE_VPSS(DBG_DEBUG,
+				"Grp(%d) Chn(%d) share sbm buf from Grp(%d) Addr(0x%llx)\n",
+				grp_id, chn_id, other_grp,
+				(unsigned long long)chn_ctx->sbm_ctx.phy_addr[0]);
+			return true;
+		}
+	}
+	return false;
+}
+
 
 /**************************************************************************
  *   Public APIs.
@@ -425,10 +574,7 @@ int vpss_destroy_grp(vpss_grp grp_id, struct vpss_cores *cores)
 			grp_ctx->chn_ctxs[chn_id].mesh.vaddr = 0;
 		}
 
-		if (grp_ctx->chn_ctxs[chn_id].sbm_ctx.phy_addr[0]) {
-			base_ion_free(grp_ctx->chn_ctxs[chn_id].sbm_ctx.phy_addr[0]);
-			grp_ctx->chn_ctxs[chn_id].sbm_ctx.phy_addr[0] = 0;
-		}
+		_release_sbm_buf(ctx, &grp_ctx->chn_ctxs[chn_id], grp_id, chn_id);
 	}
 
 	job_num = grp_ctx->online_from_isp ? VPSS_ONLINE_JOB_NUM : 1;
@@ -2139,14 +2285,13 @@ int vpss_set_chn_bufwrap_attr(vpss_grp grp_id, vpss_chn chn_id,
 	}
 
 	if (!buf_wrap->enable) {
+		osal_mutex_lock(&ctx->lock);
 		osal_mutex_lock(&grp_ctx->lock);
 		chn_ctx->buf_wrap = *buf_wrap;
 		chn_ctx->is_cfg_changed = true;
-		if (chn_ctx->sbm_ctx.phy_addr[0]) {
-			base_ion_free(chn_ctx->sbm_ctx.phy_addr[0]);
-			chn_ctx->sbm_ctx.phy_addr[0] = 0;
-		}
+		_release_sbm_buf(ctx, chn_ctx, grp_id, chn_id);
 		osal_mutex_unlock(&grp_ctx->lock);
+		osal_mutex_unlock(&ctx->lock);
 		return 0;
 	}
 
@@ -2184,13 +2329,37 @@ int vpss_set_chn_bufwrap_attr(vpss_grp grp_id, vpss_chn chn_id,
 			COMPRESS_MODE_NONE, chn_ctx->align, &vb_cal_config);
 		wrap_ion_size = vb_cal_config.vb_size;
 
-		sprintf(ion_name, "VpssGrp%dChn%dWrapBuf", grp_id, chn_id);
-		ret = base_ion_alloc(&ion_paddr, (void *)&ion_vaddr, (uint8_t *)ion_name, wrap_ion_size, true);
-		if (!ion_paddr) {
-			TRACE_VPSS(DBG_ERR, "allocate wrap buffer failed\n");
+		/* YT70+: try to share an existing sbm buffer from another grp
+		 * with same chn resolution before allocating a new one. */
+		if (_try_share_sbm_buf(ctx, grp_ctx, grp_id, chn_id)) {
 			osal_mutex_unlock(&grp_ctx->lock);
 			osal_mutex_unlock(&ctx->lock);
-			return ERR_VPSS_NOMEM;
+			return 0;
+		}
+
+		if (chn_ctx->vb_pool != VB_INVALID_POOLID) {
+			/* YT70: wrap from the attached USER vb pool so destroy/create
+			 * only get/put blocks instead of churning ion. */
+			vb_blk blk = vb_get_block_with_id(chn_ctx->vb_pool,
+					wrap_ion_size, ID_VPSS);
+
+			if (blk == VB_INVALID_HANDLE) {
+				TRACE_VPSS(DBG_ERR, "allocate wrap vb block failed\n");
+				osal_mutex_unlock(&grp_ctx->lock);
+				osal_mutex_unlock(&ctx->lock);
+				return ERR_VPSS_NOMEM;
+			}
+			ion_paddr = vb_handle2phys_addr(blk);
+		} else {
+			sprintf(ion_name, "VpssGrp%dChn%dWrapBuf", grp_id, chn_id);
+			ret = base_ion_alloc(&ion_paddr, (void *)&ion_vaddr,
+					(uint8_t *)ion_name, wrap_ion_size, true);
+			if (!ion_paddr) {
+				TRACE_VPSS(DBG_ERR, "allocate wrap buffer failed\n");
+				osal_mutex_unlock(&grp_ctx->lock);
+				osal_mutex_unlock(&ctx->lock);
+				return ERR_VPSS_NOMEM;
+			}
 		}
 
 		mem_base = ion_paddr;
@@ -2201,6 +2370,7 @@ int vpss_set_chn_bufwrap_attr(vpss_grp grp_id, vpss_chn chn_id,
 		}
 		chn_ctx->sbm_ctx.sb_mode = SB_FREE_RUN;
 		_notify_vc_sb_mode(grp_id, chn_id, grp_ctx->online_from_isp, chn_ctx);
+		_check_vpss_wait_vc(ctx);
 
 		TRACE_VPSS(DBG_DEBUG, "Grp(%d) Chn(%d) WrapBuf Size(0x%x) Addr(0x%llx)\n",
 				grp_id, chn_id, wrap_ion_size, (unsigned long long)ion_paddr);

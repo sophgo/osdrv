@@ -223,6 +223,16 @@ static int vo_core_remove(struct platform_device *pdev)
 
 	struct vo_core_dev *dev = dev_get_drvdata(&pdev->dev);
 
+	if (g_vo_ctx) {
+		for (i = 0; i < ARRAY_SIZE(g_vo_ctx->clk_vo); ++i) {
+			if ((g_vo_ctx->clk_vo[i]) && osal_clk_is_enabled(g_vo_ctx->clk_vo[i])) {
+				osal_clk_disable_unprepare(g_vo_ctx->clk_vo[i]);
+				osal_clk_put(&pdev->dev, g_vo_ctx->clk_vo[i]);
+				g_vo_ctx->clk_vo[i] = NULL;
+			}
+		}
+	}
+
 	ret = vo_destroy_instance(pdev);
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to destroy instance, err %d\n", ret);
@@ -233,15 +243,6 @@ static int vo_core_remove(struct platform_device *pdev)
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to rm vo cb, err %d\n", ret);
 	}
-
-	for (i = 0; i < ARRAY_SIZE(g_vo_ctx->clk_vo); ++i) {
-		if ((g_vo_ctx->clk_vo[i]) && osal_clk_is_enabled(g_vo_ctx->clk_vo[i])) {
-			osal_clk_disable_unprepare(g_vo_ctx->clk_vo[i]);
-			osal_clk_put(&pdev->dev, g_vo_ctx->clk_vo[i]);
-			g_vo_ctx->clk_vo[i] = NULL;
-		}
-	}
-
 
 	device_destroy(dev->vo_class, dev->cdev_id);
 	cdev_del(&dev->cdev);

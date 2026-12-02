@@ -466,6 +466,62 @@ int gfbg_drv_set_oenc_cfg(fb_color_format color_format, vo_layer layer_id, phys_
 	return 0;
 }
 
+/*
+ * gfbg_resume_restore - replay the cached graphic layer configuration.
+ *
+ * The display controller lives in the VIVO power domain and is driven from
+ * the C906L side; after a system suspend the GOP/OW registers no longer hold
+ * the configuration programmed by gfbg.  The software cache kept in
+ * g_disp_cfg[] survives suspend, so replay it for every opened layer and let
+ * the frame-end callback refresh the remaining parameters.
+ */
+void gfbg_resume_restore(void)
+{
+	int layer;
+	struct fb_info *info = NULL;
+	gfbg_par *par = NULL;
+	struct disp_gop_cfg *cfg = NULL;
+	unsigned long lock_flag;
+
+	for (layer = 0; layer < GFBG_MAX_LAYER_NUM; ++layer) {
+		info = g_layer[layer].info;
+		if (info == NULL || info->par == NULL)
+			continue;
+
+		par = (gfbg_par *)info->par;
+		if (!par->layer_open)
+			continue;
+
+		cfg = gfbg_gop_get_cfg(0, layer);
+		if (cfg == NULL)
+			continue;
+
+		spin_lock_irqsave(&par->lock, lock_flag);
+		par->modifying = true;
+
+		/* replay the whole GOP block, then the overlay window registers */
+		gfbg_gop_set_cfg(0, layer, cfg, false);
+		gfbg_gop_ow_set_cfg(0, layer, 0, &cfg->ow_cfg[0], false);
+
+		if (info->screen_base != NULL && info->fix.smem_len != 0)
+			base_ion_cache_flush(info->fix.smem_start,
+					     (void *)info->screen_base,
+					     info->fix.smem_len);
+
+		par->param_modify_mask |= GFBG_LAYER_PARAMODIFY_SHOW |
+					  GFBG_LAYER_PARAMODIFY_FMT |
+					  GFBG_LAYER_PARAMODIFY_STRIDE |
+					  GFBG_LAYER_PARAMODIFY_INRECT |
+					  GFBG_LAYER_PARAMODIFY_OUTRECT |
+					  GFBG_LAYER_PARAMODIFY_DISPLAYADDR;
+		par->modifying = false;
+		spin_unlock_irqrestore(&par->lock, lock_flag);
+
+		TRACE_GFBG(DBG_WARN, "restore layer(%d) addr(0x%llx)\n", layer,
+			   (unsigned long long)cfg->ow_cfg[0].addr);
+	}
+}
+
 static void callback_init_rect(fb_rect *in_rect, fb_rect *out_rect, const gfbg_display_info *display_info)
 {
 	unsigned int ratio_w;

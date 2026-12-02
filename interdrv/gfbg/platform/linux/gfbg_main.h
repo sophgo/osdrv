@@ -118,6 +118,7 @@ void gfbg_alloc_cmap(vo_layer layer_id);
 void gfbg_free_cmap(vo_layer layer_id);
 int gfbg_interrupt_process(vo_layer layer_id);
 int gfbg_oenc_irq_handler(int irq, void *data);
+void gfbg_resume_restore(void);
 
 phys_addr_t gfbg_get_smem_start(const struct fb_info *info);
 char *gfbg_get_screen_base(const struct fb_info *info);

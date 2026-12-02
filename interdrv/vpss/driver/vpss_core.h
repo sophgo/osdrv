@@ -39,6 +39,7 @@ struct vpss_cores {
 	struct vpss_hal_ctx hal_ctx;
 	vpss_mode_s vpss_mode;
 	vi_vpss_mode_s vi_vpss_mode;
+	bool sbm_wait_vc_done; //Different resolution SBM && SBM+FRM
 };
 
 void vpss_core_init(struct vpss_cores *cores);

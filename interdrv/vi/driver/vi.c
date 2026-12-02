@@ -3056,8 +3056,8 @@ void _vi_err_handler(struct vi_dev *vdev, const enum sop_isp_raw err_raw_num)
 
 	//step 8 : set fbcd dma to hw mode if fbc is on
 	if (ctx->is_fbc_on) {
-		ispblk_dma_set_sw_mode(ctx, ISP_BLK_ID_DMA_CTL_TNR_ST_Y, false);
-		ispblk_dma_set_sw_mode(ctx, ISP_BLK_ID_DMA_CTL_TNR_ST_C, false);
+		ispblk_dma_set_sw_mode(ctx, ISP_BLK_ID_DMA_CTL_TNR_LD_Y, false);
+		ispblk_dma_set_sw_mode(ctx, ISP_BLK_ID_DMA_CTL_TNR_LD_C, false);
 	}
 
 	//step 9 : reset first frame count
@@ -3369,6 +3369,34 @@ u32 isp_err_chk(
 	return ret;
 }
 
+/*
+ * Check if should start drop frame for preraw
+ * Handles multi-sensor tuning and buffer overflow conditions
+ */
+static void _preraw_check_start_drop(struct vi_dev *vdev, enum sop_isp_raw raw_num)
+{
+	uint8_t pipe = 0;
+	struct isp_ctx *ctx = &vdev->ctx;
+	u32 rx_frm_cnt = ctx->isp_csi_cfg[raw_num].rx_frm_cnt;
+	u32 rx_ref_frm_num = ctx->isp_csi_cfg[raw_num].rx_ref_frm_num;
+	u32 fe_frm_num = vdev->pre_fe_frm_num[raw_num][ISP_FE_CH0];
+
+	// Multi-sensor tuning drop check
+	if ((ctx->is_multi_sensor) && (!ctx->isp_csi_cfg[raw_num].is_yuv_sensor)) {
+		pipe = tuning_dis[0] > 0 ? tuning_dis[0] - 1 : 0;
+		if ((tuning_dis[0] > 0) && (ctx->isp_pipe_cfg[pipe].bind_raw != raw_num)) {
+			vi_pr(VI_DBG, "raw_%d pipe_%d start drop\n", ctx->isp_pipe_cfg[pipe].bind_raw, pipe);
+			ctx->isp_csi_cfg[raw_num].is_drop_next_frame = true;
+		}
+	}
+
+	// Global drop flag or buffer overflow check
+	if (osal_atomic_read(&vdev->is_drop) || (rx_frm_cnt && (rx_frm_cnt + rx_ref_frm_num <= fe_frm_num))) {
+		ctx->isp_csi_cfg[raw_num].is_drop_next_frame = true;
+		vi_pr(VI_DBG, "raw_%d start drop rx_frm_cnt(%d)\n" , raw_num, ctx->isp_csi_cfg[raw_num].rx_frm_cnt);
+	}
+}
+
 static void isp_post_tasklet(unsigned long data)
 {
 	struct vi_dev *vdev = (struct vi_dev *)data;
@@ -3455,20 +3483,7 @@ static int _vi_preraw_thread(void *arg)
 				}
 			}
 
-			if ((ctx->is_multi_sensor) && (!ctx->isp_csi_cfg[raw_num].is_yuv_sensor)) {
-				pipe = tuning_dis[0] > 0 ? tuning_dis[0] - 1 : 0;
-				if ((tuning_dis[0] > 0) && (ctx->isp_pipe_cfg[pipe].bind_raw != raw_num)) {
-					vi_pr(VI_DBG, "raw_%d pipe_%d start drop\n",
-							ctx->isp_pipe_cfg[pipe].bind_raw, pipe);
-					ctx->isp_csi_cfg[raw_num].is_drop_next_frame = true;
-				}
-			}
-
-			if (osal_atomic_read(&vdev->is_drop) || ctx->isp_csi_cfg[raw_num].rx_frm_cnt) {
-				ctx->isp_csi_cfg[raw_num].is_drop_next_frame = true;
-				vi_pr(VI_DBG, "raw_%d start drop rx_frm_cnt(%d)\n"
-					, raw_num, ctx->isp_csi_cfg[raw_num].rx_frm_cnt);
-			}
+			_preraw_check_start_drop(vdev, raw_num);
 
 			if (ctx->isp_csi_cfg[raw_num].is_drop_next_frame && !ctx->isp_csi_cfg[raw_num].rx_frm_cnt) {
 				//if !is_drop_next_frame, set is_drop_next_frame flags false;
@@ -3992,7 +4007,7 @@ static inline void _isp_pre_fe_done_handler(
 		}
 	} else if (_is_fe_post_offline(ctx)) { //fe->dram->be->post
 		struct isp_buffer *b = NULL, *b_dup = NULL;
-		struct isp_queue *fe_out_q, *post_in_q, *raw_d_q;
+		struct isp_queue *fe_out_q, *post_in_q, *dst_q;
 		struct vb_s *vb = NULL;
 
 		fe_out_q = &vdev->pre_fe_out_q[raw_num][chn_num];
@@ -4049,12 +4064,15 @@ static inline void _isp_pre_fe_done_handler(
 				isp_buf_queue(post_in_q, b_dup);
 			}
 
-			raw_d_q = &vdev->raw_dump[cur_raw].buf_dq[chn_num];
-
-			isp_buf_queue(raw_d_q, b);
+			dst_q = &vdev->raw_dump[cur_raw].buf_dq[chn_num];
 		} else {
-			isp_buf_queue(post_in_q, b);
+			dst_q = post_in_q;
 		}
+
+		if (!osal_atomic_read(&vdev->stream.isp_streamon[b->pipe]))
+			dst_q = fe_out_q;
+
+		isp_buf_queue(dst_q, b);
 	}
 
 	osal_atomic_set(&vdev->pre_fe_state[raw_num][chn_num], ISP_STATE_IDLE);
@@ -4571,6 +4589,26 @@ static int _vi_cb_set_vivpss_mode(struct vi_dev *vdev, vi_vpss_mode_s *vi_vpss_m
 	return ret;
 }
 
+static int _vi_cb_set_aov_mode(struct vi_dev *vdev, struct vi_cb_aov_mode_cfg *vi_aov_mode)
+{
+	u8 raw_num = 0;
+	u8 frame_cnt = vi_aov_mode->is_aov ? 1 : 0;
+	struct isp_ctx *ctx = &vdev->ctx;
+
+	for (raw_num = 0; raw_num < ISP_PRERAW_MAX; raw_num++) {
+		if (!ctx->isp_csi_cfg[raw_num].is_enable)
+			continue;
+		ctx->isp_csi_cfg[raw_num].rx_ref_frm_num = vdev->pre_fe_frm_num[raw_num][ISP_FE_CH0] - frame_cnt;
+		ctx->isp_csi_cfg[raw_num].rx_frm_cnt = frame_cnt;
+
+		vi_pr(VI_DBG, "set vi_aov_mode:%d, ref=%d, cnt=%d\n", vi_aov_mode->is_aov,
+					ctx->isp_csi_cfg[raw_num].rx_ref_frm_num,
+					ctx->isp_csi_cfg[raw_num].rx_frm_cnt);
+	}
+
+	return 0;
+}
+
 int vi_cb(void *dev, cb_modules_id caller, u32 cmd, void *arg)
 {
 	struct vi_dev *vdev = (struct vi_dev *)dev;
@@ -4626,6 +4664,7 @@ int vi_cb(void *dev, cb_modules_id caller, u32 cmd, void *arg)
 
 		chn_attr = vi_ctx->chn_attr[attr->vi_chn_attr.vi_pipe][attr->vi_chn_attr.vi_chn];
 		attr->vi_chn_attr.size = chn_attr.size;
+		rc = 0;
 		break;
 	}
 	case VI_CB_GDC_SET_CHN_CFG:
@@ -4663,6 +4702,16 @@ int vi_cb(void *dev, cb_modules_id caller, u32 cmd, void *arg)
 		vi_pr(VI_ERR, "VI_CB_RESET_ISP\n");
 		_vi_record_debug_info(ctx);
 		vi_err_wake_up_th(vdev, ctx->cfg_info.raw_num);
+		break;
+	}
+	case VI_CB_SET_AOV_MODE:
+	{
+		struct vi_cb_aov_mode_cfg vi_aov_mode;
+
+		osal_memcpy(&vi_aov_mode, arg, sizeof(struct vi_cb_aov_mode_cfg));
+
+		rc = _vi_cb_set_aov_mode(vdev, &vi_aov_mode);
+		break;
 	}
 	default:
 		break;
@@ -4870,7 +4919,6 @@ static int clean_misc_resources(struct vi_dev *vdev)
 	}
 
 	isp_reset(ctx);
-
 	reset_apb.raw = 0;
 	reset_apb.b.isp_top = 1;
 	vi_sys_toggle_reset_apb(reset_apb);
@@ -5030,19 +5078,21 @@ int vi_csi_stop_streaming(struct vi_dev *vdev, uint8_t raw_num)
 			osal_vfree(isp_b);
 	}
 
-	osal_spin_lock_irqsave(snr_node_lock, &flags);
-	osal_list_for_each_entry_safe(i2c_n, i2c_tmp, &i2c_queue->list, list) {
-		osal_list_del_init(&i2c_n->list);
-		osal_kfree(i2c_n);
-	}
-	i2c_queue->num_rdy = 0;
+	if (osal_atomic_read(&vdev->state) != E_STATE_SUSPEND) {
+		osal_spin_lock_irqsave(snr_node_lock, &flags);
+		osal_list_for_each_entry_safe(i2c_n, i2c_tmp, &i2c_queue->list, list) {
+			osal_list_del_init(&i2c_n->list);
+			osal_kfree(i2c_n);
+		}
+		i2c_queue->num_rdy = 0;
 
-	osal_list_for_each_entry_safe(crop_n, crop_tmp, &crop_queue->list, list) {
-		osal_list_del_init(&crop_n->list);
-		osal_kfree(crop_n);
+		osal_list_for_each_entry_safe(crop_n, crop_tmp, &crop_queue->list, list) {
+			osal_list_del_init(&crop_n->list);
+			osal_kfree(crop_n);
+		}
+		crop_queue->num_rdy = 0;
+		osal_spin_unlock_irqrestore(snr_node_lock, &flags);
 	}
-	crop_queue->num_rdy = 0;
-	osal_spin_unlock_irqrestore(snr_node_lock, &flags);
 
 	_vi_mux_dev_gpio_deinit(ctx, raw_num);
 
@@ -5101,12 +5151,12 @@ int vi_isp_start_streaming(struct vi_dev *vdev, uint8_t pipe, uint8_t chn)
 	postraw_update_sw_param(vdev, pipe);
 
 	ctx->isp_pipe_cfg[pipe].chn_enable |= BIT(chn);
-	ctx->isp_pipe_cfg[pipe].first_frm_rst = true;
-	ctx->isp_pipe_cfg[pipe].first_frm_cnt = 0;
 
 	osal_atomic_set(&vdev->stream.isp_streamon[pipe], 1);
 
 	if (osal_atomic_read(&vdev->state) != E_STATE_SUSPEND) {
+		ctx->isp_pipe_cfg[pipe].first_frm_rst = true;
+		ctx->isp_pipe_cfg[pipe].first_frm_cnt = 0;
 		vi_tuning_buf_clear(pipe);
 	}
 
@@ -5151,8 +5201,12 @@ int vi_isp_start_streaming(struct vi_dev *vdev, uint8_t pipe, uint8_t chn)
 				isp_post_trig(ctx);
 			}
 
-			isp_first_frm_reset(ctx, true, false);
-			ctx->isp_pipe_cfg[pipe].first_frm_rst = false;
+			if (osal_atomic_read(&vdev->state) != E_STATE_SUSPEND) {
+				isp_first_frm_reset(ctx, true, false);
+				ctx->isp_pipe_cfg[pipe].first_frm_rst = false;
+			} else {
+				isp_first_frm_reset(ctx, false, false);
+			}
 
 			if (!ctx->isp_csi_cfg[raw_num].is_yuv_sensor) { //RGB sensor
 				isp_pre_trig(ctx, raw_num, ISP_FE_CH0);

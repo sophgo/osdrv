@@ -384,6 +384,23 @@ static const struct of_device_id gfbg_match[] = {
 };
 MODULE_DEVICE_TABLE(of, gfbg_match);
 
+#if defined(CONFIG_PM)
+static int gfbg_suspend(struct platform_device *pdev, pm_message_t state)
+{
+	TRACE_GFBG(DBG_WARN, "gfbg suspended\n");
+	return 0;
+}
+
+static int gfbg_resume(struct platform_device *pdev)
+{
+	/* The C906L restarts on wake and rebuilds the display pipeline, so the
+	 * GOP/OW registers no longer match the configuration cached in gfbg. */
+	gfbg_resume_restore();
+	TRACE_GFBG(DBG_WARN, "gfbg resumed\n");
+	return 0;
+}
+#endif
+
 static struct platform_driver gfbg_driver = {
 	.probe = gfbg_probe,
 	.remove = gfbg_remove,
@@ -392,6 +409,10 @@ static struct platform_driver gfbg_driver = {
 		.owner	= THIS_MODULE,
 		.of_match_table = gfbg_match,
 	},
+#if defined(CONFIG_PM)
+	.suspend = gfbg_suspend,
+	.resume = gfbg_resume,
+#endif
 };
 
 module_platform_driver(gfbg_driver);

@@ -2170,7 +2170,7 @@ int sclr_ctrl_set_output(u8 inst, struct sclr_csc_cfg *cfg,
 		}
 	} else {
 		// Use rgb for quant/hsv
-		if (IS_YUV_FMT(fmt)) {
+		if (IS_YUV_FMT(fmt) && (fmt != SCL_FMT_Y_ONLY)) {
 			TRACE_VPSS(DBG_ERR, "quant/hsv not support yuv format\n");
 			return OSAL_EINVAL;
 		}

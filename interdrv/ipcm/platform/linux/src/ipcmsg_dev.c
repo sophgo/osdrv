@@ -25,6 +25,11 @@ static struct ipcmsg_signal_ctl stSigCtl;
 static atomic_t s_msg_id = ATOMIC_INIT(0);
 static struct mutex data_lock[IPCM_DATA_SPIN_MAX];
 
+int ipcmsg_alloc_msg_id(void)
+{
+	return atomic_fetch_add(1, &s_msg_id);
+}
+
 void ipcmsg_signal_send(int s32Id, CVI_IPCMSG_MESSAGE_S *pstMsg)
 {
 	unsigned int i;

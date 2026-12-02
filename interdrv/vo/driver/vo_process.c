@@ -414,6 +414,7 @@ static int layer_process(struct vo_layer_ctx *layer_ctx)
 		layer_ctx->predone_pts = vb->buf.pts;
 		layer_ctx->done_cnt++;
 
+		vb_release_block(blk_out);
 		osal_vfree(disp_buf);
 	}
 
@@ -446,6 +447,7 @@ static int layer_process(struct vo_layer_ctx *layer_ctx)
 		chn_ctx->src_height = vb->buf.size.height;
 	}
 
+	osal_atomic_inc_return(&vb->usr_cnt);
 	disp_buf->blk = (vb_blk)(uintptr_t)vb;
 	disp_buf->buf.length = 3;
 
@@ -915,6 +917,16 @@ int vo_stop_streaming(vo_dev dev)
 	dev_ctx = &g_vo_ctx->dev_ctx[dev];
 
 	disp_enable_window_bgcolor(dev, true);
+	disp_tgen_enable(dev, false);
+
+	{
+		unsigned int last_frame = dev_ctx->frame_number;
+		int wait_ms = 0;
+		while (dev_ctx->frame_number == last_frame && wait_ms < 40) {
+			osal_msleep(1);
+			wait_ms++;
+		}
+	}
 
 	osal_atomic_set(&dev_ctx->disp_streamon, 0);
 	TRACE_VO(DBG_INFO, "[dev%d]stop streaming.\n", dev);
@@ -922,6 +934,5 @@ int vo_stop_streaming(vo_dev dev)
 
 	osal_irq_free(dev_ctx->irq_num, (void *)dev_ctx);
 
-	disp_tgen_enable(dev, false);
 	return rc;
 }

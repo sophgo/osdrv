@@ -17,6 +17,7 @@ enum VI_CB_CMD {
 	VI_CB_MSP_CFG,
 	VI_CB_MSP_GET_INFO,
 	VI_CB_RESET_ISP,
+	VI_CB_SET_AOV_MODE,
 	VI_CB_MAX
 };
 
@@ -63,6 +64,11 @@ struct vi_cb_msp_info {
 	__u64 frm_num;
 	struct mlv_i_s mlv_i;
 };
+
+struct vi_cb_aov_mode_cfg {
+	bool is_aov;
+};
+
 
 #ifdef __cplusplus
 }

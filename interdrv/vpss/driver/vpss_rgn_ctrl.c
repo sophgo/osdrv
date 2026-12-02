@@ -345,18 +345,28 @@ s32 vpss_is_rgn_addr_in_use(vpss_grp grp_id, vpss_chn chn_id, u32 layer,
 		return -1;
 	}
 
-	// check hardware register (current active job)
-	vpss_get_gop_addr(dev_idx, layer, ow_inst, &hw_addr);
-	if (hw_addr == addr) {
-		*in_use = 1;
-		osal_mutex_unlock(&grp_ctx->lock);
-		return 0;
-	}
+	/*
+	 * StopGrp holds this lock until jobs are drained. A stopped group
+	 * retains its GOP registers and channel configuration for restart;
+	 * those saved addresses do not hold a canvas for hardware use. Keep
+	 * checking queued job references below, including for stopped groups.
+	 */
+	if (grp_ctx->is_started && chn_ctx->is_enabled) {
+		const struct rgn_cfg *cfg = &chn_ctx->rgn_cfg[layer];
 
-	if (chn_ctx->rgn_cfg[layer].param[chn_ctx->rgn_cfg[layer].odec.attached_ow].phy_addr == addr) {
-		*in_use = 1;
-		osal_mutex_unlock(&grp_ctx->lock);
-		return 0;
+		// check hardware register (current active job)
+		vpss_get_gop_addr(dev_idx, layer, ow_inst, &hw_addr);
+		if (hw_addr == addr) {
+			*in_use = 1;
+			osal_mutex_unlock(&grp_ctx->lock);
+			return 0;
+		}
+
+		if (cfg->param[cfg->odec.attached_ow].phy_addr == addr) {
+			*in_use = 1;
+			osal_mutex_unlock(&grp_ctx->lock);
+			return 0;
+		}
 	}
 
 	// check all jobs in job_online_queue

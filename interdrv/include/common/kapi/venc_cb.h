@@ -29,6 +29,7 @@ struct venc_skip_frm_info {
 
 struct venc_switch_chn {
 	s32 venc_chn;
+	u8 reset;
 	u8 snr_num;
 	u64 frm_num;
 };

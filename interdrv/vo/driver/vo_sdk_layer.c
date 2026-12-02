@@ -354,7 +354,7 @@ static void vo_sdk_fill_disp_cfg(struct disp_cfg *cfg, struct vo_video_format *v
 	if (video_format->colorspace == VO_COLORSPACE_SRGB)
 		cfg->in_csc = DISP_CSC_NONE;
 	else if (video_format->colorspace == VO_COLORSPACE_SMPTE170M)
-		cfg->in_csc = DISP_CSC_601_FULL_YUV2RGB;
+		cfg->in_csc = DISP_CSC_601_LIMIT_YUV2RGB;
 	else
 		cfg->in_csc = DISP_CSC_709_FULL_YUV2RGB;
 
@@ -464,6 +464,9 @@ static void release_buffer(struct vo_layer_ctx *layer_ctx, struct osal_list_head
 
 		if (b == NULL)
 			return;
+
+		if (b->blk != VB_INVALID_HANDLE)
+			vb_release_block((vb_blk)b->blk);
 
 		osal_vfree(b);
 		b = NULL;
@@ -595,7 +598,7 @@ int vo_set_interface(vo_dev dev, struct vo_disp_intf_cfg *cfg)
 			fmt_sel = 1;
 
 		//set csc value
-		disp_set_out_csc(dev, DISP_CSC_601_FULL_RGB2YUV);
+		disp_set_out_csc(dev, DISP_CSC_601_LIMIT_RGB2YUV);
 		vo_mac_set_sel_type(dev, bt_mode);
 
 		// to do

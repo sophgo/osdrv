@@ -28,4 +28,6 @@ void ipcmsg_run(int s32Id);
 
 int ipcmsg_inquireUserCnt(int s32Id);
 
+int ipcmsg_alloc_msg_id(void);
+
 #endif

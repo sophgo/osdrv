@@ -17,6 +17,8 @@
 
 #include "ipcm_message.h"
 #include "ipcmsg_dev.h"
+#include "ipcmsg.h"
+#include "ipcm_plat_adapter.h"
 
 #define IPCMSG_PROC_NAME          "cvitek/ipcmsg"
 
@@ -67,6 +69,7 @@ struct ipcmsg_service {
 	bool isConnected;
 	bool isRun;
 	atomic_t user_cnt;
+	atomic_t userspace_cnt;
 	struct task_struct *thread;
 	struct list_head node;
 };
@@ -99,6 +102,8 @@ struct ipcmsg_status_info {
 static atomic_t s_service_id = ATOMIC_INIT(0);
 static struct ipcmsg_status_info s_status;
 
+/* Serialize registration and teardown without blocking receive-side lookups. */
+static DEFINE_MUTEX(s_service_lifecycle_lock);
 DEFINE_MUTEX(s_Service_lock);
 DEFINE_MUTEX(s_req_lock);
 DEFINE_MUTEX(s_msg_rw_lock);
@@ -118,26 +123,29 @@ static void ipcmsg_param_init(void)
 	atomic_set(&s_status.ThreadStep, 0);
 }
 
-static struct ipcmsg_service *_find_service_by_id(int s32Id)
+/* Caller holds s_Service_lock. */
+static struct ipcmsg_service *_find_service_by_id_locked(int s32Id)
 {
-	struct ipcmsg_service *pstService = NULL;
-
-	mutex_lock(&s_Service_lock);
-	if (list_empty(&s_ServiceList)) {
-		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "s_ServiceList empty, s32Id(%d).\n", s32Id);
-		mutex_unlock(&s_Service_lock);
-		return NULL;
-	}
+	struct ipcmsg_service *pstService;
 
 	list_for_each_entry(pstService, &s_ServiceList, node) {
-		if (s32Id == pstService->s32Id) {
-			mutex_unlock(&s_Service_lock);
+		if (s32Id == pstService->s32Id)
 			return pstService;
-		}
 	}
-	mutex_unlock(&s_Service_lock);
 
 	return NULL;
+}
+
+/* Dereferencing the result also requires s_service_lifecycle_lock. */
+static struct ipcmsg_service *_find_service_by_id(int s32Id)
+{
+	struct ipcmsg_service *pstService;
+
+	mutex_lock(&s_Service_lock);
+	pstService = _find_service_by_id_locked(s32Id);
+	mutex_unlock(&s_Service_lock);
+
+	return pstService;
 }
 
 uint64_t _GetCurUsPTS(void)
@@ -148,7 +156,7 @@ uint64_t _GetCurUsPTS(void)
 	return time.tv_sec*1000000 + time.tv_nsec/1000;
 }
 
-static int _send_msg(CVI_IPCMSG_MESSAGE_S *pstMsg)
+static int __send_msg(CVI_IPCMSG_MESSAGE_S *pstMsg, bool bKernBody)
 {
 	int s32Ret = 0;
 	struct msg_head stHead;
@@ -182,7 +190,9 @@ static int _send_msg(CVI_IPCMSG_MESSAGE_S *pstMsg)
 	stHead.u16MsgLen = u32MsgLen;
 	memcpy(p, &stHead, u32HeadLen);
 	memcpy(p + u32HeadLen, pstMsg, sizeof(*pstMsg));
-	if (pstMsg->u32BodyLen && copy_from_user(p + u32HeadLen + sizeof(*pstMsg),
+	if (pstMsg->u32BodyLen && bKernBody) {
+		memcpy(p + u32HeadLen + sizeof(*pstMsg), pstMsg->pBody, pstMsg->u32BodyLen);
+	} else if (pstMsg->u32BodyLen && copy_from_user(p + u32HeadLen + sizeof(*pstMsg),
 		(void __user *)pstMsg->pBody, pstMsg->u32BodyLen)) {
 		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "copy_from_user failed.\n");
 		mutex_unlock(&s_msg_rw_lock);
@@ -203,6 +213,11 @@ static int _send_msg(CVI_IPCMSG_MESSAGE_S *pstMsg)
 	//printf("_send_msg cost:%ld\n", u64Time2 - u64Time1);
 
 	return 0;
+}
+
+static int _send_msg(CVI_IPCMSG_MESSAGE_S *pstMsg)
+{
+	return __send_msg(pstMsg, false);
 }
 
 static CVI_IPCMSG_MESSAGE_S *_read_msg(void)
@@ -316,7 +331,8 @@ empty_err:
 	return -1;
 }
 
-int ipcmsg_add_service(const char *pszServiceName, const CVI_IPCMSG_CONNECT_S *pstConnectAttr)
+static int ipcmsg_add_service_internal(const char *pszServiceName,
+		const CVI_IPCMSG_CONNECT_S *pstConnectAttr, bool kernel_client)
 {
 	int fd = 0;
 	struct ipcmsg_service *pstService;
@@ -324,12 +340,16 @@ int ipcmsg_add_service(const char *pszServiceName, const CVI_IPCMSG_CONNECT_S *p
 	IPCMSG_CHECK_NULL_PTR(pszServiceName);
 	IPCMSG_CHECK_NULL_PTR(pstConnectAttr);
 
+	mutex_lock(&s_service_lifecycle_lock);
 	mutex_lock(&s_Service_lock);
 	list_for_each_entry(pstService, &s_ServiceList, node) {
 		if (!strcmp(pszServiceName, pstService->aszServiceName)) {
 			CVI_TRACE_IPCMSG(CVI_DBG_DEBUG, "Service(%s) ++.\n", pszServiceName);
 			atomic_fetch_add(1, &pstService->user_cnt);
+			if (!kernel_client)
+				atomic_fetch_add(1, &pstService->userspace_cnt);
 			mutex_unlock(&s_Service_lock);
+			mutex_unlock(&s_service_lifecycle_lock);
 			return 0;
 		}
 	}
@@ -338,6 +358,7 @@ int ipcmsg_add_service(const char *pszServiceName, const CVI_IPCMSG_CONNECT_S *p
 	fd = ipcm_msg_cli_init();
 	if (fd < 0) {
 		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "ipcm_msg_init failed.\n");
+		mutex_unlock(&s_service_lifecycle_lock);
 		return CVI_IPCMSG_EINTER;
 	}
 
@@ -345,44 +366,78 @@ int ipcmsg_add_service(const char *pszServiceName, const CVI_IPCMSG_CONNECT_S *p
 	if (!pstService) {
 		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "calloc failed, size(%zu)\n", sizeof(*pstService));
 		ipcm_msg_cli_uninit();
+		mutex_unlock(&s_service_lifecycle_lock);
 		return -1;
 	}
 
 	pstService->s32Id = atomic_fetch_add(1, &s_service_id);
 	atomic_set(&pstService->user_cnt, 1);
+	atomic_set(&pstService->userspace_cnt, kernel_client ? 0 : 1);
 	pstService->stConnect = *pstConnectAttr;
 	strncpy(pstService->aszServiceName, pszServiceName, SERVICE_NAME_MAX_LEN - 1);
 	mutex_lock(&s_Service_lock);
 	list_add_tail(&pstService->node, &s_ServiceList);
 	mutex_unlock(&s_Service_lock);
 	CVI_TRACE_IPCMSG(CVI_DBG_INFO, "Add Service, name(%s) id(%d)\n", pszServiceName, pstService->s32Id);
+	mutex_unlock(&s_service_lifecycle_lock);
 
 	return 0;
 }
 
-int ipcmsg_del_service(const char *pszServiceName)
+int ipcmsg_add_service(const char *pszServiceName, const CVI_IPCMSG_CONNECT_S *pstConnectAttr)
 {
-	int cnt;
+	return ipcmsg_add_service_internal(pszServiceName, pstConnectAttr, false);
+}
+
+/* Caller holds s_service_lifecycle_lock, never s_Service_lock. */
+static void ipcmsg_stop_service(struct ipcmsg_service *pstService)
+{
+	WRITE_ONCE(pstService->isConnected, false);
+	ipcm_msg_up_blank_sem(0);
+	if (pstService->thread && kthread_stop(pstService->thread))
+		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "fail to stop ipcmsg thread.\n");
+
+	pstService->thread = NULL;
+	pstService->isRun = false;
+}
+
+static int ipcmsg_del_service_internal(const char *pszServiceName, bool kernel_client)
+{
 	struct ipcmsg_service *pstService, *tmp;
+	struct ipcmsg_service *deleted = NULL;
 
 	IPCMSG_CHECK_NULL_PTR(pszServiceName);
 
+	mutex_lock(&s_service_lifecycle_lock);
 	mutex_lock(&s_Service_lock);
 	list_for_each_entry_safe(pstService, tmp, &s_ServiceList, node) {
 		if (!strcmp(pszServiceName, pstService->aszServiceName)) {
-			cnt = atomic_sub_return(1, &pstService->user_cnt);
-			if (cnt <= 0) {
+			if (!kernel_client)
+				atomic_sub(1, &pstService->userspace_cnt);
+			if (atomic_dec_and_test(&pstService->user_cnt)) {
 				list_del(&pstService->node);
-				ipcm_msg_cli_uninit();
-				kfree(pstService);
-				CVI_TRACE_IPCMSG(CVI_DBG_INFO, "Del Service, name(%s)\n", pszServiceName);
+				deleted = pstService;
 			}
 			break;
 		}
 	}
 	mutex_unlock(&s_Service_lock);
 
+	if (deleted) {
+		/* A prior Disconnect may have seen multiple users and skipped stop. */
+		ipcmsg_stop_service(deleted);
+		ipcm_msg_cli_uninit();
+		kfree(deleted);
+		CVI_TRACE_IPCMSG(CVI_DBG_INFO, "Del Service, name(%s)\n", pszServiceName);
+	}
+	mutex_unlock(&s_service_lifecycle_lock);
+
 	return 0;
+}
+
+int ipcmsg_del_service(const char *pszServiceName)
+{
+	return ipcmsg_del_service_internal(pszServiceName, false);
 }
 
 int ipcmsg_tryconnect(int *ps32Id, const char *pszServiceName)
@@ -393,14 +448,17 @@ int ipcmsg_tryconnect(int *ps32Id, const char *pszServiceName)
 	IPCMSG_CHECK_NULL_PTR(ps32Id);
 	IPCMSG_CHECK_NULL_PTR(pszServiceName);
 
+	mutex_lock(&s_service_lifecycle_lock);
 	mutex_lock(&s_Service_lock);
 	list_for_each_entry(pstService, &s_ServiceList, node) {
 		if (!strcmp(pszServiceName, pstService->aszServiceName)) {
 			s32Id = pstService->s32Id;
+			WRITE_ONCE(pstService->isConnected, true);
 			break;
 		}
 	}
 	mutex_unlock(&s_Service_lock);
+	mutex_unlock(&s_service_lifecycle_lock);
 
 	if (s32Id < 0) {
 		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "%s, service not find.\n", pszServiceName);
@@ -409,7 +467,6 @@ int ipcmsg_tryconnect(int *ps32Id, const char *pszServiceName)
 
 	//send message
 
-	pstService->isConnected = 1;
 	*ps32Id = s32Id;
 
 	CVI_TRACE_IPCMSG(CVI_DBG_INFO, "connected, name(%s), id(%d)\n", pszServiceName, s32Id);
@@ -424,38 +481,36 @@ int ipcmsg_connect(int *ps32Id, const char *pszServiceName)
 
 int ipcmsg_disconnect(int s32Id)
 {
-	struct ipcmsg_service *pstService = _find_service_by_id(s32Id);
+	struct ipcmsg_service *pstService;
 
+	mutex_lock(&s_service_lifecycle_lock);
+	pstService = _find_service_by_id(s32Id);
 	if (!pstService) {
+		mutex_unlock(&s_service_lifecycle_lock);
 		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "service not find, ID(%d).\n", s32Id);
 		return -1;
 	}
 
-	if (atomic_read(&pstService->user_cnt) > 1)
-		return 0;
-
-	pstService->isConnected = 0;
-
-	ipcm_msg_up_blank_sem(0);
-	if (pstService->thread && kthread_stop(pstService->thread))
-		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "fail to stop ipcmsg thread.\n");
-
-	pstService->thread = NULL;
-	pstService->isRun = 0;
-	CVI_TRACE_IPCMSG(CVI_DBG_INFO, "disconnect, id(%d)\n", s32Id);
+	if (atomic_read(&pstService->user_cnt) == 1) {
+		ipcmsg_stop_service(pstService);
+		CVI_TRACE_IPCMSG(CVI_DBG_INFO, "disconnect, id(%d)\n", s32Id);
+	}
+	mutex_unlock(&s_service_lifecycle_lock);
 
 	return 0;
 }
 
 bool ipcmsg_is_connected(int s32Id)
 {
-	struct ipcmsg_service *pstService = _find_service_by_id(s32Id);
+	struct ipcmsg_service *pstService;
+	bool connected;
 
-	if (!pstService) {
-		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "service not find, ID(%d).\n", s32Id);
-		return 0;
-	}
-	return pstService->isConnected;
+	mutex_lock(&s_Service_lock);
+	pstService = _find_service_by_id_locked(s32Id);
+	connected = pstService && READ_ONCE(pstService->isConnected);
+	mutex_unlock(&s_Service_lock);
+
+	return connected;
 }
 
 int ipcmsg_send_only(int s32Id, CVI_IPCMSG_MESSAGE_S *pstRequest)
@@ -595,14 +650,14 @@ int service_run(void *arg)
 	struct ipcmsg_service *pstService = (struct ipcmsg_service *)arg;
 
 	CVI_TRACE_IPCMSG(CVI_DBG_INFO, "ipcmsg service running, id(%d)\n", pstService->s32Id);
-	while (pstService->isConnected) {
+	while (READ_ONCE(pstService->isConnected)) {
 		atomic_set(&s_status.ThreadStep, 0);
 		s32Ret = ipcm_msg_poll(0, 1000);
 		if (s32Ret)
 			continue;
 
 		/* disconnect will set isConnected = 0 and up blank sem */
-		if (pstService->isConnected == 0) {
+		if (!READ_ONCE(pstService->isConnected)) {
 			CVI_TRACE_IPCMSG(CVI_DBG_INFO, "ipcmsg service disconnect, id(%d)\n", pstService->s32Id);
 			break;
 		}
@@ -635,15 +690,17 @@ void ipcmsg_run(int s32Id)
 {
 	int s32Ret;
 	struct sched_param tsk;
-	struct ipcmsg_service *pstService = _find_service_by_id(s32Id);
+	struct ipcmsg_service *pstService;
 
+	mutex_lock(&s_service_lifecycle_lock);
+	pstService = _find_service_by_id(s32Id);
 	if (!pstService) {
 		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "Invalid s32Id(%d).\n", s32Id);
-		return;
+		goto out;
 	}
 
 	if (pstService->isRun)
-		return;
+		goto out;
 
 	// Same as sched_set_fifo in linux 5.x
 	tsk.sched_priority = MAX_USER_RT_PRIO - 10;
@@ -652,26 +709,134 @@ void ipcmsg_run(int s32Id)
 	pstService->thread = kthread_run(service_run, pstService, "cvitask_ipcmsg");
 	if (IS_ERR(pstService->thread)) {
 		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "failed to create ipcmsg kthread\n");
-		return;
+		pstService->thread = NULL;
+		pstService->isRun = false;
+		goto out;
 	}
 
 	s32Ret = sched_setscheduler(pstService->thread, SCHED_RR, &tsk);
-	if (s32Ret) {
+	if (s32Ret)
 		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "ipcmsg thread priority update failed: %d\n", s32Ret);
-		return;
-	}
+out:
+	mutex_unlock(&s_service_lifecycle_lock);
 }
 
 int ipcmsg_inquireUserCnt(int s32Id)
 {
-	struct ipcmsg_service *pstService = _find_service_by_id(s32Id);
+	struct ipcmsg_service *pstService;
+	int count = 0;
 
-	if (!pstService)
-		return 0;
+	mutex_lock(&s_Service_lock);
+	pstService = _find_service_by_id_locked(s32Id);
+	/* Kernel proc readers keep the service alive, but have no userspace receiver. */
+	if (pstService)
+		count = atomic_read(&pstService->userspace_cnt);
+	mutex_unlock(&s_Service_lock);
 
-	return atomic_read(&pstService->user_cnt);
+	return count;
 }
 
+
+/*
+ * In-kernel client of the cvi_msg channel (used by other KOs, e.g. the
+ * cvitek proc proxy). Same wire format as the /dev/ipcmsg user path, but the
+ * request body is a kernel pointer.
+ */
+int ipcmsg_kern_open(const char *pszServiceName)
+{
+	CVI_IPCMSG_CONNECT_S stAttr = { 1, 0, 1 };
+	int s32Id = -1;
+
+	if (ipcmsg_add_service_internal(pszServiceName, &stAttr, true))
+		return -1;
+	if (ipcmsg_connect(&s32Id, pszServiceName)) {
+		ipcmsg_del_service_internal(pszServiceName, true);
+		return -1;
+	}
+	ipcmsg_run(s32Id);
+	return s32Id;
+}
+IPCMPA_EXPORT_SYMBOL_GPL(ipcmsg_kern_open);
+
+void ipcmsg_kern_close(int s32Id, const char *pszServiceName)
+{
+	ipcmsg_disconnect(s32Id);
+	ipcmsg_del_service_internal(pszServiceName, true);
+}
+IPCMPA_EXPORT_SYMBOL_GPL(ipcmsg_kern_close);
+
+int ipcmsg_kern_send_sync(int s32Id, unsigned int u32Module, unsigned int u32CMD,
+		const void *pBody, unsigned int u32BodyLen,
+		void *pResp, unsigned int u32RespMax, unsigned int *pu32RespLen,
+		int *ps32RetVal, int s32TimeoutMs)
+{
+	CVI_IPCMSG_MESSAGE_S stMsg = {};
+	CVI_IPCMSG_MESSAGE_S *pstResp = NULL;
+	struct msg_item *item;
+	struct ipcmsg_service *pstService = _find_service_by_id(s32Id);
+	int s32Ret;
+
+	if (!pstService)
+		return -1;
+
+	stMsg.bIsResp = 0;
+	stMsg.u64Id = ipcmsg_alloc_msg_id();
+	stMsg.u32Module = u32Module;
+	stMsg.u32CMD = u32CMD;
+	stMsg.u32BodyLen = u32BodyLen;
+	stMsg.pBody = (void *)pBody;
+
+	item = kzalloc(sizeof(*item), GFP_KERNEL);
+	if (!item)
+		return -1;
+	init_waitqueue_head(&item->wait);
+	memcpy(&item->stMsg, &stMsg, sizeof(stMsg));
+	item->isSync = 1;
+	item->u64PtsUs = _GetCurUsPTS();
+
+	mutex_lock(&s_req_lock);
+	list_add_tail(&item->node, &s_ReqList);
+	mutex_unlock(&s_req_lock);
+
+	if (__send_msg(&stMsg, true)) {
+		s32Ret = -1;
+		goto out;
+	}
+	atomic_fetch_add(1, &s_status.SendSyncCnt);
+
+	/* the reader thread wakes us with wake_up_interruptible() */
+	wait_event_interruptible_timeout(item->wait, item->avail, msecs_to_jiffies(s32TimeoutMs));
+	if (!item->avail) {
+		CVI_TRACE_IPCMSG(CVI_DBG_ERR, "timeout %dms.", s32TimeoutMs);
+		s32Ret = -1;
+		goto out;
+	}
+
+	pstResp = item->pstRespMsg;
+	if (ps32RetVal)
+		*ps32RetVal = pstResp->s32RetVal;
+	if (pu32RespLen)
+		*pu32RespLen = 0;
+	s32Ret = 0;
+	if (pstResp->u32BodyLen) {
+		if (pstResp->u32BodyLen > u32RespMax || !pResp) {
+			s32Ret = -1;
+		} else {
+			memcpy(pResp, pstResp->pBody, pstResp->u32BodyLen);
+			if (pu32RespLen)
+				*pu32RespLen = pstResp->u32BodyLen;
+		}
+	}
+	kfree(pstResp);
+
+out:
+	mutex_lock(&s_req_lock);
+	list_del(&item->node);
+	mutex_unlock(&s_req_lock);
+	kfree(item);
+	return s32Ret;
+}
+IPCMPA_EXPORT_SYMBOL_GPL(ipcmsg_kern_send_sync);
 
 static int ipcmsg_proc_show(struct seq_file *m, void *v)
 {

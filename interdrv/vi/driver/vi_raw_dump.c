@@ -2,6 +2,7 @@
 #include "vi_fe_ip_ctrl.h"
 #include "comm_errno.h"
 #include "vb.h"
+#include "ion.h"
 
 void _isp_fe_raw_dump_cfg(struct vi_dev *vdev, const enum sop_isp_raw raw_num, const u8 chn_num)
 {
@@ -160,6 +161,10 @@ int isp_start_smooth_raw_dump(struct vi_dev *vdev, struct sop_vip_isp_smooth_raw
 	raw_num = ctx->isp_pipe_cfg[pstSmoothRawParam->raw_num].bind_raw;
 	frm_num = pstSmoothRawParam->frm_num;
 	chn_max = ctx->isp_csi_cfg[raw_num].is_hdr_on + 1;
+
+	/* ION may reuse this page; drop stale cache lines before reading the table. */
+	base_ion_cache_invalidate(pstSmoothRawParam->raw_blk_phyaddr, raw_blk,
+				  frm_num * sizeof(struct sop_vip_isp_raw_blk));
 
 	rawdump_crop.x = raw_blk->crop_x;
 	rawdump_crop.y = raw_blk->crop_y;

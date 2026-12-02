@@ -13,7 +13,6 @@
 
 #define VPSS_TIMEOUT_US (1000000)
 
-
 static int _vpss_set_vivpss_mode(struct vpss_cores *cores, const vi_vpss_mode_s *mode)
 {
 	osal_memcpy(&cores->vi_vpss_mode, mode, sizeof(vi_vpss_mode_s));
@@ -167,29 +166,32 @@ static int _vpss_set_vc_sbm_done(int venc_chn, struct vpss_cores *cores)
 	unsigned int diff_us;
 	osal_timeval now;
 
-	TRACE_VPSS(DBG_DEBUG, "vc frame done.\n");
-
-	cores->core[vpss_sbm_index].vc_sbm_done = 1;
-	cores->core[vpss_sbm_index].reset_sbm = 1;
+	TRACE_VPSS(DBG_INFO, "vc frame done, sbm_wait_vc_done(%d).\n", cores->sbm_wait_vc_done);
 	device = cores->core[vpss_sbm_index].device;
 
-	if (osal_atomic_read(&cores->core[vpss_sbm_index].state) == VPSS_END) {
-		vpss_hal_job_finish(device);
-	} else {
-		osal_gettimeofday(&now);
-		diff_us = get_diff_in_us(device->ts_start, now);
-		if ((diff_us > VPSS_TIMEOUT_US) &&
-			(osal_atomic_read(&device->state) == VPSS_RUNNING)) {
-			osal_spin_lock_irqsave(&device->dev_lock, &flags);
-			vpss_hal_reset(device->job, &cores->hal_ctx);
-			device->job = NULL;
-			osal_spin_unlock_irqrestore(&device->dev_lock, &flags);
-			if (device->is_online)
-				_vpss_call_vi_reset();
-			else
-				vpss_hal_try_schedule(&cores->hal_ctx);
+	if (cores->sbm_wait_vc_done) {
+		cores->core[vpss_sbm_index].vc_sbm_done = 1;
+		cores->core[vpss_sbm_index].reset_sbm = 1;
+		if (osal_atomic_read(&cores->core[vpss_sbm_index].state) == VPSS_END) {
+			vpss_hal_job_finish(device);
+			return 0;
 		}
 	}
+
+	osal_gettimeofday(&now);
+	diff_us = get_diff_in_us(device->ts_start, now);
+	if ((diff_us > VPSS_TIMEOUT_US) &&
+		(osal_atomic_read(&device->state) == VPSS_RUNNING)) {
+		osal_spin_lock_irqsave(&device->dev_lock, &flags);
+		vpss_hal_reset(device->job, &cores->hal_ctx);
+		device->job = NULL;
+		osal_spin_unlock_irqrestore(&device->dev_lock, &flags);
+		if (device->is_online)
+			_vpss_call_vi_reset();
+		else
+			vpss_hal_try_schedule(&cores->hal_ctx);
+	}
+
 	return 0;
 }
 
@@ -600,7 +602,6 @@ static void _vpss_timer_callback(unsigned long data)
 			if ((diff_us > VPSS_TIMEOUT_US) && (diff_us < (2 * VPSS_TIMEOUT_US))) {
 				_vpss_show_register(&cores->device[i]);
 				if (!cores->device[i].is_online) {
-					_vpss_show_register(&cores->device[i]);
 					vpss_hal_reset(cores->device[i].job, &cores->hal_ctx);
 					cores->device[i].job = NULL;
 					is_timeout = true;
@@ -692,6 +693,7 @@ void vpss_core_init(struct vpss_cores *cores)
 	/* initialize locks */
 	osal_spin_lock_init(&cores->lock);
 
+	cores->sbm_wait_vc_done = false;
 
 	/* initialize timer */
 	cores->timer.handler = _vpss_timer_callback;

@@ -26,6 +26,9 @@
 #include "log_proc.h"
 #include "sys_proc.h"
 #include "base_debug.h"
+#include "base_cb.h"
+#include "vi_cb.h"
+#include "str_remoteproc.h"
 
 #ifndef UNUSED
 #define UNUSED(x) ((void)(x))
@@ -40,6 +43,7 @@ struct base_device {
 	void *shared_mem;
 	osal_atomic open_count;
 	struct proc_dir_entry *proc_dir;
+	bool is_aov_mode;
 };
 
 u32 base_log_lv = DBG_WARN;
@@ -90,6 +94,10 @@ static int base_release(struct inode *inode, struct file *filp)
 		return 0;
 	}
 	vb_release();
+
+	//reset aov mode when close device
+	ndev->is_aov_mode = false;
+
 	TRACE_BASE(DBG_DEBUG, "base release ok\n");
 
 	return 0;
@@ -326,9 +334,38 @@ static long vb_ctrl(unsigned long arg)
 	return ret;
 }
 
+static int _base_call_cb(u32 m_id, u32 cmd_id, void *data)
+{
+	struct base_exe_m_cb exe_cb;
+
+	exe_cb.callee = m_id;
+	exe_cb.caller = E_MODULE_BASE;
+	exe_cb.cmd_id = cmd_id;
+	exe_cb.data   = (void *)data;
+
+	return base_exe_module_cb(&exe_cb);
+}
+
+static int base_set_aov_mode(bool is_aov_mode)
+{
+	struct vi_cb_aov_mode_cfg vi_cb_cfg;
+
+	vi_cb_cfg.is_aov = is_aov_mode;
+	_base_call_cb(E_MODULE_VI, VI_CB_SET_AOV_MODE, &vi_cb_cfg);
+
+	if (is_aov_mode) {
+		stop_c906l();
+	} else {
+		start_c906l();
+	}
+
+	return 0;
+}
+
 static long base_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	long ret = 0;
+	struct base_device *ndev = filp->private_data;
 
 	switch (cmd) {
 	case BASE_VB_CMD:
@@ -461,6 +498,30 @@ static long base_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 	}
 
+	case BASE_SET_AOV_MODE:
+	{
+		bool is_aov_mode;
+
+		CHECK_IOCTL_CMD(cmd, bool);
+		if (copy_from_user(&is_aov_mode, (bool __user *)arg, sizeof(bool)))
+			return -EINVAL;
+
+		if (ndev->is_aov_mode != is_aov_mode) {
+			ret = base_set_aov_mode(is_aov_mode);
+			ndev->is_aov_mode = is_aov_mode;
+		}
+		break;
+	}
+
+	case BASE_GET_AOV_MODE:
+	{
+		CHECK_IOCTL_CMD(cmd, bool);
+
+		if (copy_to_user((bool __user *)arg, &ndev->is_aov_mode, sizeof(bool)))
+			return -EINVAL;
+		break;
+	}
+
 	default:
 		TRACE_BASE(DBG_ERR, "Not support functions");
 		return -ENOTTY;
@@ -505,14 +566,19 @@ static int base_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	ndev->proc_dir = proc_mkdir("soph", NULL);
+#ifndef CONFIG_DUAL_OS
+	/* DUAL_OS: soph/vb and soph/sys are owned by cvi_proc_proxy (small core) */
 	if (vb_proc_init(ndev->proc_dir) < 0)
 		TRACE_BASE(DBG_ERR, "vb proc init failed\n");
+#endif
 
 	if (log_proc_init(ndev->proc_dir, ndev->shared_mem) < 0)
 		TRACE_BASE(DBG_ERR, "log proc init failed\n");
 
+#ifndef CONFIG_DUAL_OS
 	if (sys_proc_init(ndev->proc_dir, ndev->shared_mem) < 0)
 		TRACE_BASE(DBG_ERR, "sys proc init failed\n");
+#endif
 
 	base_ion_init();
 	if (vb_create_instance()) {
@@ -520,6 +586,7 @@ static int base_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 	bind_init();
+	ndev->is_aov_mode = false;
 	ndev->miscdev.name = BASE_DEV_NAME;
 	ndev->miscdev.fops = &base_fops;
 
@@ -532,6 +599,13 @@ static int base_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, ndev);
 	TRACE_BASE(DBG_WARN, "base probe done\n");
 
+	ret = cvitek_get_memory_region(pdev);
+	if (ret) {
+		TRACE_BASE(DBG_ERR, "get memory region failed\n");
+	}
+#ifdef CONFIG_PM_SLEEP
+	start_c906l();
+#endif
 	return 0;
 }
 
@@ -544,9 +618,13 @@ static int base_remove(struct platform_device *pdev)
 	vb_destroy_instance();
 	base_ion_deinit();
 
+#ifndef CONFIG_DUAL_OS
 	vb_proc_remove(ndev->proc_dir);
+#endif
 	log_proc_remove(ndev->proc_dir);
+#ifndef CONFIG_DUAL_OS
 	sys_proc_remove(ndev->proc_dir);
+#endif
 	proc_remove(ndev->proc_dir);
 	ndev->proc_dir = NULL;
 	osal_kfree(ndev->shared_mem);
@@ -558,6 +636,19 @@ static int base_remove(struct platform_device *pdev)
 
 	return 0;
 }
+#ifdef CONFIG_PM_SLEEP
+static int cvi_base_suspend(struct device *dev)
+{
+	stop_c906l();
+	return 0;
+}
+static int cvi_base_resume(struct device *dev)
+{
+	// start_c906l();
+	return 0;
+}
+#endif
+static SIMPLE_DEV_PM_OPS(base_pm_ops, cvi_base_suspend, cvi_base_resume);
 
 static const struct of_device_id base_dt_match[] = { { .compatible = "cvitek,base" }, {} };
 
@@ -568,6 +659,7 @@ static struct platform_driver base_driver = {
 		.name = BASE_DEV_NAME,
 		.owner = THIS_MODULE,
 		.of_match_table = base_dt_match,
+		.pm = &base_pm_ops,
 	},
 };
 

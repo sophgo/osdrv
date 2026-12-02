@@ -8,7 +8,6 @@
 #include "venc_cb.h"
 #include "bind.h"
 
-
 #define HAL_WAIT_TIMEOUT_MS  1000
 
 static int job_check_hw_ready(struct vpss_device *device)
@@ -125,7 +124,7 @@ static int notify_isp_retrigger(void)
 
 }
 
-static int notify_vc_switch_chn(u8 grp_id, u8 chn_id, u64 frm_num)
+static int notify_vc_switch_chn(u8 grp_id, u8 chn_id, u64 frm_num, bool wait_vc_done)
 {
 	int i;
 	struct venc_switch_chn info;
@@ -146,6 +145,7 @@ static int notify_vc_switch_chn(u8 grp_id, u8 chn_id, u64 frm_num)
 
 	info.snr_num = grp_id;
 	info.frm_num = frm_num;
+	info.reset = wait_vc_done;
 	exe_cb.callee = E_MODULE_VCODEC;
 	exe_cb.caller = E_MODULE_VPSS;
 	exe_cb.cmd_id = VENC_CB_SWITCH_CHN;
@@ -155,7 +155,7 @@ static int notify_vc_switch_chn(u8 grp_id, u8 chn_id, u64 frm_num)
 
 }
 
-static int check_sb_mode(struct vpss_job *job)
+static int check_sb_mode(struct vpss_job *job, bool wait_vc_done)
 {
 	int i;
 	int ret = 0;
@@ -164,7 +164,7 @@ static int check_sb_mode(struct vpss_job *job)
 		if (!job->cfg.chn_enable[i])
 			continue;
 		if (job->cfg.chn_cfg[i].sb_cfg.sb_mode &&
-			notify_vc_switch_chn(job->grp_id, i, 0)) {
+			notify_vc_switch_chn(job->grp_id, i, 0, wait_vc_done)) {
 			TRACE_VPSS(DBG_WARN, "offline grp(%d) chn(%d), vc sbm not ready.\n",
 				job->grp_id, i);
 			ret = -1;
@@ -218,8 +218,9 @@ void vpss_hal_deinit(struct vpss_hal_ctx *hal_ctx)
 int vpss_hal_push_job(struct vpss_job *job, struct vpss_hal_ctx *hal_ctx)
 {
 	unsigned long flags;
+	struct vpss_cores *cores = osal_container_of(hal_ctx, struct vpss_cores, hal_ctx);
 
-	if (check_sb_mode(job))
+	if (check_sb_mode(job, cores->sbm_wait_vc_done))
 		return -1;
 
 	osal_spin_lock_irqsave(&hal_ctx->task_lock, &flags);
@@ -358,6 +359,7 @@ int vpss_hal_online_run(struct vpss_online_cb *param, struct vpss_hal_ctx *hal_c
 	struct vpss_job *work_job = NULL;
 	struct vpss_job *job_item;
 	struct vpss_device *device;
+	struct vpss_cores *cores = osal_container_of(hal_ctx, struct vpss_cores, hal_ctx);
 
 	if (param->snr_num >= VPSS_ONLINE_NUM) {
 		TRACE_VPSS(DBG_WARN, "param->snr_num(%d) err.\n", param->snr_num);
@@ -407,7 +409,7 @@ int vpss_hal_online_run(struct vpss_online_cb *param, struct vpss_hal_ctx *hal_c
 		}
 		//sbm
 		if (work_job->cfg.chn_cfg[i].sb_cfg.sb_mode &&
-			notify_vc_switch_chn(param->snr_num, i, param->frm_num)) {
+			notify_vc_switch_chn(param->snr_num, i, param->frm_num, cores->sbm_wait_vc_done)) {
 			TRACE_VPSS(DBG_WARN, "online grp(%d) chn(%d), vc sbm not ready.\n",
 				param->snr_num, i);
 			goto err1;
@@ -454,7 +456,9 @@ void vpss_hal_job_finish(struct vpss_device *device)
 			return;
 		}
 
-		if (job->cfg.chn_enable[i] && device->core_list[i]->is_sbm && !device->core_list[i]->vc_sbm_done) {
+		if (cores->sbm_wait_vc_done && job->cfg.chn_enable[i]
+			&& device->core_list[i]->is_sbm &&
+			!device->core_list[i]->vc_sbm_done) {
 			osal_spin_unlock_irqrestore(&device->dev_lock, &flags);
 			return;
 		}

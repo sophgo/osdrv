@@ -1418,7 +1418,7 @@ void isp_first_frm_reset(struct isp_ctx *ctx, u8 reset, bool is_drop_frm)
 	//[1]: ldci first set
 	//[2]: tnr first set
 	//[3]: cnr first set
-	ISP_WR_BITS(isptopb, reg_isp_top_t, first_frame, first_frame_sw, reset ? 0xf : 0x0);
+	ISP_WR_BITS(isptopb, reg_isp_top_t, first_frame, first_frame_sw, 0xf);
 
 	//[0,4]rdma y/uv/mv/mo/fcb
 	//[5,10]wdma y/uv/mv/mo/fcb/msp
