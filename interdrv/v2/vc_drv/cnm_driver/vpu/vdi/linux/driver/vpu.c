@@ -59,14 +59,13 @@
 /* Tick counter clock per core in Hz, = bclk of each core (wave517 spec:
  * "based on bclk the time of each stage can be calculated"; wave511 ds:
  * bclk = clock for BPU in V-CORE and V-CPU, tick counter lives in this domain).
- * X2 cv84x6 (MEDIA_V3), ND bin: core0 = VE 650M (ve_src1, ND ACLK),
- * core1-4 = VD 800M (vd_src1; factory mpll3=2000 runs 1000M, two-step PLL
- * downshift to design/ND bin gives 1600/2 = 800M).
+ * X2 cv84x6 (MEDIA_V3): core0 = VE 650M (ve_src1, ND ACLK), core1-4 = VD
+ * 1000M (vd_src1 runs 1000M on dailybuild boards).
  * A2 cv186x: all cores 575M (clk_src1_vesys/vdsys, per DE3.0-Athena2_Clock;
  * 105 board tick regression: VD 575.6M / VE 577.9M). */
 static const unsigned long s_vpu_stat_cycles_hz[MAX_NUM_VPU_CORE] = {
 #if defined(MEDIA_V3)
-    650000000UL, 800000000UL, 800000000UL, 800000000UL, 800000000UL
+    650000000UL, 1000000000UL, 1000000000UL, 1000000000UL, 1000000000UL
 #else
     575000000UL, 575000000UL, 575000000UL
 #endif
@@ -303,6 +302,7 @@ typedef struct vpu_statistic_info {
     int vpu_stat_fps[MAX_NUM_VPU_CORE];
     int vpu_realtime_fps[MAX_NUM_VPU_CORE];
     uint64_t vpu_stat_lasttime[MAX_NUM_VPU_CORE];
+    int vpu_stat_real_frames[MAX_NUM_VPU_CORE];
 
     uint64_t vpu_stat_cycles[MAX_NUM_VPU_CORE];
     uint64_t vpu_stat_frames[MAX_NUM_VPU_CORE];
@@ -439,6 +439,7 @@ void vpu_update_stat_cycles(int coreIdx, int hwCycles)
     s_vpu_usage_info.vpu_stat_cycles_total[coreIdx] += hwCycles;
     s_vpu_usage_info.vpu_stat_frames[coreIdx]++;
     s_vpu_usage_info.vpu_stat_frames_total[coreIdx]++;
+    s_vpu_usage_info.vpu_stat_real_frames[coreIdx]++;
 }
 void vpu_update_resolution(int coreIdx, int instance, int width, int height)
 {
@@ -483,6 +484,7 @@ void vpu_clear_stat_info(int coreIdx)
     s_vpu_usage_info.vpu_stat_frames_total[coreIdx] = 0;
     s_vpu_usage_info.vpu_hw_time_per_frame_cur[coreIdx] = 0;
     s_vpu_usage_info.vpu_realtime_fps[coreIdx] = 0;
+    s_vpu_usage_info.vpu_stat_real_frames[coreIdx] = 0;
     s_vpu_usage_info.vpu_working_time_in_ms[coreIdx] = 0;
     s_vpu_usage_info.vpu_total_time_in_ms[coreIdx] = 0;
     s_vpu_usage_info.vpu_status_index[coreIdx] = 0;
@@ -1436,10 +1438,15 @@ long vpu_wait_interrupt(vpudrv_intr_info_t *info)
     }
 
     if (s_vpu_usage_info.vpu_stat_lasttime[core_idx] && (vpu_gettime() - s_vpu_usage_info.vpu_stat_lasttime[core_idx] >= 1000)) {
-        if (vpu_show_fps)
-            pr_info("perf stat core:%d, fps:%d \n", core_idx, s_vpu_usage_info.vpu_stat_fps[core_idx]);
+        if (vpu_show_fps) {
+            pr_info("perf stat core:%d, fps:%d (real frames:%d, dec_pic intr:%d)\n",
+                core_idx, s_vpu_usage_info.vpu_stat_real_frames[core_idx],
+                s_vpu_usage_info.vpu_stat_real_frames[core_idx],
+                s_vpu_usage_info.vpu_stat_fps[core_idx]);
+        }
         s_vpu_usage_info.vpu_stat_lasttime[core_idx] = vpu_gettime();
-        s_vpu_usage_info.vpu_realtime_fps[core_idx] = s_vpu_usage_info.vpu_stat_fps[core_idx];
+        s_vpu_usage_info.vpu_realtime_fps[core_idx] = s_vpu_usage_info.vpu_stat_real_frames[core_idx];
+        s_vpu_usage_info.vpu_stat_real_frames[core_idx] = 0;
         s_vpu_usage_info.vpu_stat_fps[core_idx] = 0;
     }
 
@@ -1663,15 +1670,14 @@ static int vpuinfo_show(struct seq_file *m, void *v)
     seq_printf(m, "{\"venc_coreid\":%d, \"link_num\":%d, \"usage(instant|long)\":%d%%|%llu%%, \"fps\":%d, \"hw_time_per_frame_avg\":%llu, \"hw_time_per_frame_cur\":%u, \"status:%s\"}\n", i, s_vpu_usage_info.vpu_open_ref_count[i],
         s_vpu_usage_info.vpu_instant_usage[i], s_vpu_usage_info.vpu_total_time_in_ms[i]?(s_vpu_usage_info.vpu_working_time_in_ms[i]*100/s_vpu_usage_info.vpu_total_time_in_ms[i]):0,
         s_vpu_usage_info.vpu_realtime_fps[i],
-        s_vpu_usage_info.vpu_stat_frames_total[i]?(s_vpu_usage_info.vpu_stat_cycles_total[i]*1000000ULL/s_vpu_stat_cycles_hz[i]/s_vpu_usage_info.vpu_stat_frames_total[i]):0,
+        s_vpu_usage_info.vpu_stat_frames_total[i]?(s_vpu_usage_info.vpu_stat_cycles_total[i]/(s_vpu_stat_cycles_hz[i]/1000000)/s_vpu_usage_info.vpu_stat_frames_total[i]):0,
         s_vpu_usage_info.vpu_hw_time_per_frame_cur[i],
         atomic_read(&s_vpu_usage_info.vpu_busy_status[i]) > 0 ? "Engaged" : "IDLE");
 
     for (j = 0; j < s_vpu_usage_info.vpu_open_ref_count[i]; j++) {
         channel_info info = s_vpu_usage_info.vpu_channel_info[i][j];
-        success_not_get = info.in_frame - info.out_frame - info.frames_fail;
         seq_printf(m,"\t{\"channel\" : %d, \"res\" : %dx%d, \"in_frames\" : %d, \"out_frames\" : %d, \"fail_frames\" : %d, \"success_not_get\" : %d\"}, \n",
-                    j, info.pic_width, info.pic_height, info.in_frame, info.out_frame, info.frames_fail, success_not_get);
+                    j, info.pic_width, info.pic_height, info.in_frame, info.out_frame, info.frames_fail, info.frames_not_get);
     }
 
     // decoder
@@ -1689,8 +1695,12 @@ static int vpuinfo_show(struct seq_file *m, void *v)
             if(IS_BIT_SET(s_vpu_usage_info.vdec_channel_flag[i], vdec_chn_idx)) {
                 channel_info info = s_vpu_usage_info.vpu_channel_info[i][vdec_chn_idx];
                 success_not_get = info.in_frame - info.out_frame - info.frames_fail;
-                seq_printf(m, "\t{\"channel\" : %d, \"res\" : %dx%d, \"in_frames\" : %d, \"out_frames\" : %d, \"fail_frames\" : %d, \"success_not_get\" : %d\"}, \n", \
-                    vdec_chn_idx, info.pic_width, info.pic_height, info.in_frame, info.out_frame, info.frames_fail, success_not_get);
+                if (success_not_get >= 0)
+                    seq_printf(m, "\t{\"channel\" : %d, \"res\" : %dx%d, \"in_frames\" : %d, \"out_frames\" : %d, \"fail_frames\" : %d, \"success_not_get\" : %d\"}, \n", \
+                        vdec_chn_idx, info.pic_width, info.pic_height, info.in_frame, info.out_frame, info.frames_fail, success_not_get);
+                else
+                    seq_printf(m, "\t{\"channel\" : %d, \"res\" : %dx%d, \"in_frames\" : %d, \"out_frames\" : %d, \"fail_frames\" : %d, \"success_not_get\" : \"N/A\"}, \n", \
+                        vdec_chn_idx, info.pic_width, info.pic_height, info.in_frame, info.out_frame, info.frames_fail);
                 vdec_instance_num++;
             }
             if(vdec_instance_num == s_vpu_usage_info.vpu_open_ref_count[i]) break;

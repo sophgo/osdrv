@@ -2209,7 +2209,6 @@ int internal_venc_enc_one_pic(void *handle, EncOnePicCfg *pPicCfg, int s32MilliS
     BOOL is_wait_interrupt = 0;
     BOOL is_publish = 0;
     BOOL is_header_update = FALSE;
-    vdi_update_channel_frames(pst_handle->core_idx, pst_handle->handle->instIndex, IN_FRAME, 1);
 
     // create venc_wait thread
     // 1. bind_mode is false
@@ -2243,6 +2242,7 @@ int internal_venc_enc_one_pic(void *handle, EncOnePicCfg *pPicCfg, int s32MilliS
             , queue_status.instanceQueueCount, queue_status.instanceQueueFull);
         return RETCODE_QUEUEING_FAILURE;
     }
+    vdi_update_channel_frames(pst_handle->core_idx, pst_handle->handle->instIndex, IN_FRAME, 1);
 
     // update enc param
     pCodecInst = pst_handle->handle;

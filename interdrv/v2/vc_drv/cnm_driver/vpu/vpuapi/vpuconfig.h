@@ -196,13 +196,12 @@
 
 /* Tick counter clock (Hz) = bclk of each core (wave517 spec: time of each stage
  * "based on bclk"; wave511 ds: bclk = clock for BPU in V-CORE and V-CPU).
- * X2 cv84x6 (MEDIA_V3), ND bin: VD bclk 800M (vd_src1; factory mpll3=2000
- * runs 1000M, two-step PLL downshift to design/ND bin gives 1600/2 = 800M),
- * VE bclk 650M (ve_src1, ND ACLK).
+ * X2 cv84x6 (MEDIA_V3): VD bclk 1000M (vd_src1 runs 1000M on dailybuild
+ * boards), VE bclk 650M (ve_src1, ND ACLK).
  * A2 cv186x: VD/VE bclk 575M (clk_src1_*_sys, DE3.0-Athena2_Clock; 105 board
  * tick regression VD 575.6M / VE 577.9M). time_us = cycles/(clock/1000000). */
 #if defined(MEDIA_V3)
-#define VDEC_STAT_CYCLES_CLK        800000000
+#define VDEC_STAT_CYCLES_CLK        1000000000
 #define VENC_STAT_CYCLES_CLK        650000000
 #else
 #define VDEC_STAT_CYCLES_CLK        575000000

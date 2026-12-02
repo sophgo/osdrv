@@ -93,6 +93,7 @@ typedef struct decoder_handle{
     DecOutputInfo *output_info;
     int core_idx;
     int channel_index;
+    u32 decode_seg_us;
     seq_status seq_status;
     int numOfDecFbc;
     int numOfDecwtl;
@@ -926,8 +927,13 @@ static int get_outputinfo(DECODER_HANDLE *pst_handle, int timeout)
             frame_info.seqenceno = ++pst_handle->frame_num;//pst_handle->output_info->sequenceNo;
             frame_info.pic_type = pst_handle->output_info->picType;
             frame_info.interlaced_frame = pst_handle->output_info->interlacedFrame;
-            frame_info.decode_hwtime =
-                (pst_handle->output_info->decDecodeEndTick - pst_handle->output_info->decHostCmdTick)*cycle_per_tick/(VDEC_STAT_CYCLES_CLK/1000000);
+            if (pst_handle->output_info->indexFrameDecoded >= 0)
+                pst_handle->decode_seg_us =
+                    (pst_handle->output_info->seekCycle +
+                     pst_handle->output_info->parseCycle +
+                     pst_handle->output_info->DecodedCycle)
+                    / (VDEC_STAT_CYCLES_CLK/1000000);
+            frame_info.decode_hwtime = pst_handle->decode_seg_us;
             Queue_Enqueue(pst_handle->display_frame, &frame_info);
 
             if(pst_handle->open_param->bitstreamMode == BS_MODE_PIC_END) {
