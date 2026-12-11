@@ -2401,7 +2401,8 @@ signed int vpss_stop_grp(vpss_grp grp_id)
 
 	for (i = 0; i < job_num; i++) {
 		if ((atomic_read(&job[i].job_state) == JOB_WAIT) ||
-			(atomic_read(&job[i].job_state) == JOB_WORKING)) {
+			(atomic_read(&job[i].job_state) == JOB_WORKING) ||
+			(atomic_read(&job[i].job_state) == JOB_HALF)) {
 			vpss_hal_remove_job(job + i);
 			FIFO_PUSH(&ctx->jobq, job + i);
 			release_buffers(ctx);
@@ -4468,12 +4469,6 @@ signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
 
 	down(&g_vpss_core_sem);
 
-#ifdef MEDIA_V3
-	if (grp_hw_cfg->fbd_enable) {
-		grp_hw_cfg->cv84x6_fbd_pass = 0;
-	}
-#endif
-
 	if (vpss_hal_direct_schedule(job))
 		vpss_hal_push_job(job);
 
@@ -4485,7 +4480,8 @@ signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
 		ret = 3; //ret timeout
 
 	if ((atomic_read(&job->job_state) == JOB_WAIT) ||
-		(atomic_read(&job->job_state) == JOB_WORKING)){
+		(atomic_read(&job->job_state) == JOB_WORKING) ||
+		(atomic_read(&job->job_state) == JOB_HALF)){
 		for (i = 0; i < VPSS_MAX; i++) {
 			if (!(job->vpss_dev_mask & BIT(i)))
 				continue;

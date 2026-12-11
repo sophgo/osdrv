@@ -235,42 +235,25 @@ static int _sc_ext_set_rgn_cfg(const u8 inst, u8 layer, const struct rgn_cfg *rg
 static int _sc_ext_set_fbd(u8 dev_idx, const struct vpss_hal_grp_cfg *grp_cfg){
 	struct sclr_fbd_cfg fbd_cfg;
 	int height;
-	/* CV84X6 FBD two-pass */
-	u32 fbd_w = grp_cfg->src_size.width;
-	u32 fbd_h = grp_cfg->src_size.height;
-	u32 fbd_crop_x = grp_cfg->crop.left;
-	u32 fbd_crop_y = grp_cfg->crop.top;
-	u32 fbd_crop_w = grp_cfg->crop.width;
-	u32 fbd_crop_h = grp_cfg->crop.height;
-#ifdef MEDIA_V3
-	if (grp_cfg->cv84x6_fbd_pass == 1 || grp_cfg->cv84x6_fbd_pass == 2) {
-		fbd_w = grp_cfg->cv84x6_fbd_orig_size.width;
-		fbd_h = grp_cfg->cv84x6_fbd_orig_size.height;
-		fbd_crop_x = 0;
-		fbd_crop_y = 0;
-		fbd_crop_w = fbd_w;
-		fbd_crop_h = fbd_h;
-	}
-#endif
 	memset(&fbd_cfg, 0, sizeof(struct sclr_fbd_cfg));
 
 	fbd_cfg.enable = grp_cfg->fbd_enable;
 	if(fbd_cfg.enable){
-		height = ((fbd_h + 15) >> 4) << 2;
-		fbd_cfg.crop.x = fbd_crop_x;
-		fbd_cfg.crop.y = fbd_crop_y;
-		fbd_cfg.crop.w = fbd_crop_w;
-		fbd_cfg.crop.h = fbd_crop_h;
-		fbd_cfg.stride_y = ALIGN(ALIGN(fbd_w, 16) << 2, 32);
-		fbd_cfg.stride_c = ALIGN(ALIGN(fbd_w >> 1, 16) << 2, 32);
-		fbd_cfg.height_y = ALIGN(fbd_h, 16);
-		fbd_cfg.height_c = ALIGN(fbd_h >> 1, 8);
+		height = ((grp_cfg->src_size.height + 15) >> 4) << 2;
+		fbd_cfg.crop.x = grp_cfg->crop.left;
+		fbd_cfg.crop.y = grp_cfg->crop.top;
+		fbd_cfg.crop.w = grp_cfg->crop.width;
+		fbd_cfg.crop.h = grp_cfg->crop.height;
+		fbd_cfg.stride_y = ALIGN(ALIGN(grp_cfg->src_size.width, 16) << 2, 32);
+		fbd_cfg.stride_c = ALIGN(ALIGN(grp_cfg->src_size.width >> 1, 16) << 2, 32);
+		fbd_cfg.height_y = ALIGN(grp_cfg->src_size.height, 16);
+		fbd_cfg.height_c = ALIGN(grp_cfg->src_size.height >> 1, 8);
 		fbd_cfg.offset_base_y = grp_cfg->addr[0] + (((fbd_cfg.crop.x >> 8) * height) << 5) +
 					((fbd_cfg.crop.y >> 2) << 5);
 		fbd_cfg.offset_base_c = grp_cfg->addr[1] + (((fbd_cfg.crop.x >> 9) * height) << 5) +
 					((fbd_cfg.crop.y >> 2) << 5);
 		fbd_cfg.comp_base_y = grp_cfg->addr[2] + (fbd_cfg.crop.y >> 2) * fbd_cfg.stride_y;
-		fbd_cfg.comp_base_c = grp_cfg->addr[3] + (fbd_cfg.crop.y >> 2) * ALIGN(ALIGN(((fbd_w + 1) >> 1), 16) << 2, 32);
+		fbd_cfg.comp_base_c = grp_cfg->addr[3] + (fbd_cfg.crop.y >> 2) * ALIGN(ALIGN(((grp_cfg->src_size.width + 1) >> 1), 16) << 2, 32);
 		fbd_cfg.out_mode_y = 0;
 		fbd_cfg.out_mode_c = 7;
 		fbd_cfg.endian = 0;
@@ -777,8 +760,7 @@ int vpss_stitch_platform(u8 dev_idx, struct vpss_cmdq_buf *cmdq_buf, struct vpss
 	return 0;
 }
 
-void sc_update(u8 dev_idx, const struct vpss_hal_chn_cfg *chn_cfg,
-	       const struct vpss_hal_grp_cfg *grp_cfg)
+void sc_update(u8 dev_idx, const struct vpss_hal_chn_cfg *chn_cfg, u8 is_fbd)
 {
 	enum sclr_format fmt;
 	struct sclr_odma_cfg *odma_cfg;
@@ -815,6 +797,16 @@ void sc_update(u8 dev_idx, const struct vpss_hal_chn_cfg *chn_cfg,
 	core_cfg->sc.crop.h = chn_cfg->crop.height;
 	core_cfg->sc.dst.w = chn_cfg->dst_rect.width;
 	core_cfg->sc.dst.h = chn_cfg->dst_rect.height;
+#ifdef MEDIA_V3
+	if (is_fbd) {
+		core_cfg->sc.src.w = chn_cfg->src_size.width / 2;
+		core_cfg->sc.src.h = chn_cfg->src_size.height / 2;
+		core_cfg->sc.crop.w = chn_cfg->crop.width / 2;
+		core_cfg->sc.crop.h = chn_cfg->crop.height / 2;
+		core_cfg->sc.dst.w = chn_cfg->dst_rect.width / 2;
+		core_cfg->sc.dst.h = chn_cfg->dst_rect.height / 2;
+	}
+#endif
 	core_cfg->sc.algorithm = (enum sclr_algorithm)chn_cfg->sc_coef;
 	core_cfg->sc.tile_enable = 0;
 	core_cfg->sc.external_tile_enable = chn_cfg->tile_cfg.enable;
@@ -830,16 +822,6 @@ void sc_update(u8 dev_idx, const struct vpss_hal_chn_cfg *chn_cfg,
 
 	/*odma config*/
 	fmt = user_fmt_to_hw(chn_cfg->pixelformat);
-#ifdef MEDIA_V3
-	/* CV84X6 FBD two-pass workaround */
-	if (grp_cfg) {
-		if (grp_cfg->cv84x6_fbd_pass == 1) {
-			fmt = SCL_FMT_RGB_PLANAR;
-		} else if (grp_cfg->cv84x6_fbd_pass == 2) {
-			fmt = SCL_FMT_Y_ONLY;
-		}
-	}
-#endif
 	odma_cfg->burst = 1;
 	odma_cfg->fmt = fmt;
 	odma_cfg->flip = (enum sclr_flip_mode)chn_cfg->flip;
@@ -864,13 +846,6 @@ void sc_update(u8 dev_idx, const struct vpss_hal_chn_cfg *chn_cfg,
 
 	odma_cfg->csc_cfg.datatype = user_fmt_to_datatype(chn_cfg->pixelformat);
 	odma_cfg->csc_cfg.work_on_border = true;
-#ifdef MEDIA_V3
-	/* CV84X6 FBD two-pass */
-	if (grp_cfg && (grp_cfg->cv84x6_fbd_pass == 1 || grp_cfg->cv84x6_fbd_pass == 2)) {
-		odma_cfg->csc_cfg.mode = SCL_OUT_CSC;
-		odma_cfg->csc_cfg.csc_type = SCL_CSC_NONE;
-	} else
-#endif
 	if ((chn_cfg->pixelformat == PIXEL_FORMAT_HSV_888) || (chn_cfg->pixelformat == PIXEL_FORMAT_HSV_888_PLANAR))
 		odma_cfg->csc_cfg.mode = SCL_OUT_HSV;
 	else if ((chn_cfg->pixelformat == PIXEL_FORMAT_YUV_PLANAR_444) || (chn_cfg->pixelformat == PIXEL_FORMAT_YUV_444)) {
@@ -883,6 +858,18 @@ void sc_update(u8 dev_idx, const struct vpss_hal_chn_cfg *chn_cfg,
 		odma_cfg->csc_cfg.mode = SCL_OUT_DISABLE;
 		odma_cfg->csc_cfg.csc_type = SCL_CSC_NONE;
 	}
+#ifdef MEDIA_V3
+	if (is_fbd) {
+		odma_cfg->fmt = SCL_FMT_RGB_PLANAR;
+		odma_cfg->frame_size.w = chn_cfg->dst_size.width / 2;
+		odma_cfg->frame_size.h = chn_cfg->dst_size.height / 2;
+		odma_cfg->mem.pitch_y = chn_cfg->bytesperline[0] / 2;
+		odma_cfg->mem.width = chn_cfg->dst_rect.width / 2;
+		odma_cfg->mem.height = chn_cfg->dst_rect.height / 2;
+		odma_cfg->csc_cfg.mode = SCL_OUT_DISABLE;
+		odma_cfg->csc_cfg.csc_type = SCL_CSC_NONE;
+	}
+#endif
 	sclr_odma_set_cfg(dev_idx, odma_cfg);
 	//user csc
 	if (odma_cfg->csc_cfg.mode == SCL_OUT_CSC)
@@ -1008,15 +995,7 @@ void sc_update(u8 dev_idx, const struct vpss_hal_chn_cfg *chn_cfg,
 		}
 	}
 
-	/* CV84X6 FBD two-pass workaround */
-#ifdef MEDIA_V3
-	if (grp_cfg && (grp_cfg->cv84x6_fbd_pass == 1 || grp_cfg->cv84x6_fbd_pass == 2))
-		sclr_set_cfg(dev_idx, true, true, true, false);
-	else
-		sclr_set_cfg(dev_idx, false, gop_bypass, cir_bypass, false);
-#else
 	sclr_set_cfg(dev_idx, false, gop_bypass, cir_bypass, false);
-#endif
 }
 
 void img_update(u8 dev_idx, bool is_master, const struct vpss_hal_grp_cfg *grp_cfg)
@@ -1067,44 +1046,25 @@ void img_update(u8 dev_idx, bool is_master, const struct vpss_hal_grp_cfg *grp_c
 		cfg->mem.start_y = 0;
 	} else if (grp_cfg->fbd_enable) {
 		cfg->src = SCL_INPUT_ISP;
+#ifdef MEDIA_V3
+		cfg->fmt = SCL_FMT_RGB_PLANAR;
+		cfg->csc = SCL_CSC_NONE;
+		cfg->mem.width	 = grp_cfg->crop.width / 2;
+		cfg->mem.height  = grp_cfg->crop.height / 2;
+#else
+		cfg->fmt = SCL_FMT_YUV420;
+		cfg->csc = SCL_CSC_601_LIMIT_YUV2RGB;
+#endif
+		cfg->mem.pitch_y = 0;
+		cfg->mem.pitch_c = 0;
 		cfg->mem.start_x = 0;
 		cfg->mem.start_y = 0;
 		cfg->mem.addr0 = 0;
 		cfg->mem.addr1 = 0;
 		cfg->mem.addr2 = 0;
-
-		if (grp_cfg->cv84x6_fbd_pass == 1) {
-			/* CV84X6 FBD pass1: YUV444, W/2 × H/2, CSC identity */
-			cfg->fmt = SCL_FMT_RGB_PLANAR;
-			cfg->csc = SCL_CSC_NONE;
-			cfg->mem.width   = grp_cfg->src_size.width;
-			cfg->mem.height  = grp_cfg->src_size.height;
-			cfg->mem.pitch_y = ALIGN(grp_cfg->src_size.width, 16);
-			cfg->mem.pitch_c = ALIGN(grp_cfg->src_size.width, 16);
-		} else if (grp_cfg->cv84x6_fbd_pass == 2) {
-			/* CV84X6 FBD pass2: Y_ONLY, W/2 × H*3/2, CSC identity */
-			cfg->fmt = SCL_FMT_Y_ONLY;
-			cfg->csc = SCL_CSC_NONE;
-			cfg->mem.width   = grp_cfg->src_size.width;
-			cfg->mem.height  = grp_cfg->src_size.height;
-			cfg->mem.pitch_y = ALIGN(grp_cfg->src_size.width, 16);
-			cfg->mem.pitch_c = 0;
-		} else {
-			/* BM1688 FBD */
-			cfg->fmt = SCL_FMT_YUV420;
-			cfg->csc = SCL_CSC_601_LIMIT_YUV2RGB;
-			cfg->mem.pitch_y = ALIGN(grp_cfg->src_size.width, 16);
-			cfg->mem.pitch_c = ALIGN(grp_cfg->src_size.width / 2, 16);
-		}
 	}
 
-#ifdef MEDIA_V3
-	/* CV84X6 FBD pass2 */
-	if (grp_cfg->cv84x6_fbd_pass != 2)
-		_sc_ext_set_fbd(dev_idx, grp_cfg);
-#else
 	_sc_ext_set_fbd(dev_idx, grp_cfg);
-#endif
 
 	TRACE_VPSS(DBG_DEBUG, "update img(%d) online_from_isp=%d, fmt=%d, csc=%d, fbd_enable=%d\n",
 		dev_idx, grp_cfg->online_from_isp, cfg->fmt, cfg->csc, grp_cfg->fbd_enable);

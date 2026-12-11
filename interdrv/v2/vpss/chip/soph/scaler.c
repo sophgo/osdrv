@@ -47,6 +47,7 @@ static uintptr_t vd_sys_reg_base[4], vo_sys_reg_base, ve_sys_reg_base, sysc_cap_
 static u32 reset_mask[SCL_MAX_INST] = {BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(3)};
 static u32 sysc_cap_offset[SCL_MAX_INST] = {0x104, 0x108, 0x10c, 0x114, 0x118, 0x11c, 0x124, 0x128, 0x12c, 0x134, 0x138, 0x13c, 0x18c};
 static s8 sysc_cap_enable = 1;
+static u8 fbd_tile[VPSS_MAX] = {0};
 #else
 static uintptr_t reg_base_vi, reg_base_vd0, reg_base_vd1, reg_base_vo;
 static uintptr_t top_rst_reg_base, vi_sys_reg_base, vo_sys_reg_base;
@@ -472,9 +473,15 @@ void sclr_init_sys_top_addr(void)
 	vd_sys_reg_base[3] = (uintptr_t)ioremap(REG_VD3_STS_BASE + 0x8, 0x4);
 	if (sysc_cap_enable != 0) {
 		sysc_cap_reg_base = (uintptr_t)ioremap(REG_SYSC_CAP_BASE, 0x190);
-		ve_sys_reg_base = (uintptr_t)ioremap(REG_VE_SYS_BASE + 0x8, 0x4);
-		_reg_write_mask(reg_base + ve_sys_reg_base, BIT(8), BIT(8));
-		iounmap((void *)ve_sys_reg_base);
+		if (sysc_cap_reg_base == 0) {
+			TRACE_VPSS(DBG_WARN,
+				"sclr_init_sys_top_addr: sysc_cap_reg_base ioremap failed\n");
+			sysc_cap_enable = 0;
+		} else {
+			ve_sys_reg_base = (uintptr_t)ioremap(REG_VE_SYS_BASE + 0x8, 0x4);
+			_reg_write_mask(reg_base + ve_sys_reg_base, BIT(8), BIT(8));
+			iounmap((void *)ve_sys_reg_base);
+		}
 	}
 #else
 	top_rst_reg_base = (uintptr_t)ioremap(REG_TOP_RESET_BASE, 0x4);
@@ -1268,14 +1275,17 @@ static void vpss_t_sw_top_reset(u8 inst)
 void sclr_vpss_sw_top_reset(u8 inst)
 {
 #ifdef MEDIA_V3
-	if(inst <= VPSS_T11)
+	if(inst <= VPSS_T11) {
+		fbd_tile[inst] = 0;
 #else
 	if(inst <= VPSS_V3)
 		vpss_v_sw_top_reset(inst);
-	else if(inst <= VPSS_T3)
+	else if(inst <= VPSS_T3) {
 #endif
 		vpss_t_sw_top_reset(inst);
-	else
+		_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), BIT(2)); // fbd reset
+		_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), 0); // fbd init
+	} else
 		vpss_d_sw_top_reset(inst);
 
 	sclr_ctrl_init(inst, false);
@@ -1283,69 +1293,14 @@ void sclr_vpss_sw_top_reset(u8 inst)
 	TRACE_VPSS(DBG_DEBUG, "reset(%d)\n", inst);
 }
 
-void sclr_img_reset(u8 inst)
-{
-#ifdef MEDIA_V3
-	_reg_write_mask(reg_base + REG_SCL_IMG_DBG(inst), 0x00040000, BIT(18)); // img reset
-	_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), BIT(2)); // fbd reset
-#else
-	_reg_write(reg_base + REG_SCL_IMG_DBG(inst), 0xfffff); // img reset
-	if(inst > VPSS_V3)
-		_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), BIT(2)); // fbd reset
-#endif
-}
-
 void sclr_img_start(u8 inst)
 {
-#ifdef MEDIA_V3
-	u32 ctrl_dbg;
-	if (sclr_cv84x6_fbd_get_active(inst)) {
-		/* CV84X6 FBD two-pass workaround
-		 * pass1: reset
-		 * pass2: reuses pass1's HW output state and does NOT go through
-		 *        the FBD decode path, so reset is forbidden here. */
-		if (sclr_cv84x6_fbd_get_pass1(inst)) {
-			sclr_img_reset(inst);
-		}
-
-		_reg_write_mask(reg_base + REG_SCL_IMG_CFG(inst), BIT(12), 0);  // clear img csc_en
-		_reg_write_mask(reg_base + REG_SCL_CSC_EN(inst), BIT(0), 0);    // clear odma csc_en
-
-		_reg_write_mask(reg_base + REG_SCL_IMG_CFG(inst), BIT(0), 0); // clear IMG_CFG bit0
-		_reg_write_mask(reg_base + REG_SCL_TOP_SHD(inst), BIT(0), BIT(0)); // set TOP_SHD bit0
-
-		if (g_fbd_cfg[inst].enable) {
-			if(_reg_read(reg_base + REG_SCL_MAP_CONV_CTRL(inst)) & BIT(2))
-				_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), 0); // fbd init
-			_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(0), BIT(0)); // fbd start
-		}
-		_reg_write_mask(reg_base + REG_SCL_TOP_IMG_CTRL(inst), 0x00000003, BIT(1)); // vpss start
-	} else {
-		sclr_img_reset(inst);
-		_reg_write_mask(reg_base + REG_SCL_MAP_CONV_STATUS(inst), BIT(0), 0);
-		if(_reg_read(reg_base + REG_SCL_MAP_CONV_CTRL(inst)) & BIT(2))
-			_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), 0); // fbd init
-		_reg_write_mask(reg_base + REG_SCL_TOP_IMG_CTRL(inst), 0x00000003, BIT(1)); // sc start
-
-		if(g_fbd_cfg[inst].enable){
-			_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(0), BIT(0)); // fbd start
-		}
-	}
-	ctrl_dbg = _reg_read(reg_base + REG_SCL_MAP_CONV_CTRL(inst));
-	TRACE_VPSS(DBG_DEBUG,
-		"vpss(%d) fbd kick: ctrl=0x%x status=0x%x\n",
-		inst, ctrl_dbg,
-		_reg_read(reg_base + REG_SCL_MAP_CONV_STATUS(inst)));
-#else
-	_reg_write(reg_base + REG_SCL_IMG_DBG(inst), 0xfffff); // img reset
-	if((inst > VPSS_V3) && (_reg_read(reg_base + REG_SCL_MAP_CONV_CTRL(inst)) & BIT(2)))
-		_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), 0); // fbd init
+	_reg_write_mask(reg_base + REG_SCL_IMG_DBG(inst), 0x00040000, BIT(18)); // img reset
 	_reg_write_mask(reg_base + REG_SCL_TOP_IMG_CTRL(inst), BIT(1), BIT(1)); // sc start
 
 	if(g_fbd_cfg[inst].enable){
 		_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(0), BIT(0)); // fbd start
 	}
-#endif
 }
 
 void sclr_slave_ready(u8 inst)
@@ -2580,105 +2535,43 @@ int sclr_set_fbd(u8 inst, struct sclr_fbd_cfg *cfg, bool is_update)
 	return 0;
 }
 
-void sclr_fbd_set_enable(u8 inst, bool enable)
+#ifdef MEDIA_V3
+u8 sclr_fbd_end(u8 inst)
 {
-	if (inst >= SCL_MAX_INST)
-		return;
-	g_fbd_cfg[inst].enable = enable;
-}
-
-/* CV84X6 FBD two-pass workaround */
-static bool g_cv84x6_fbd_active[SCL_MAX_INST];
-static bool g_cv84x6_fbd_pass1[SCL_MAX_INST];
-
-void sclr_cv84x6_fbd_set_active(u8 inst, bool active)
-{
-	if (inst >= SCL_MAX_INST)
-		return;
-	g_cv84x6_fbd_active[inst] = active;
-}
-
-bool sclr_cv84x6_fbd_get_active(u8 inst)
-{
-	if (inst >= SCL_MAX_INST)
-		return false;
-	return g_cv84x6_fbd_active[inst];
-}
-
-void sclr_cv84x6_fbd_set_pass1(u8 inst, bool pass1)
-{
-	if (inst >= SCL_MAX_INST)
-		return;
-	g_cv84x6_fbd_pass1[inst] = pass1;
-}
-
-bool sclr_cv84x6_fbd_get_pass1(u8 inst)
-{
-	if (inst >= SCL_MAX_INST)
-		return false;
-	return g_cv84x6_fbd_pass1[inst];
-}
-
-/**
- * @param inst: instance of vpss core
- * @param y_off: first row (in pass2 frame) of this tile
- * @param h: rows of this tile
- * @return: true if success
- */
-bool sclr_cv84x6_fbd_pass2_tile(u8 inst, u16 y_off, u16 h)
-{
-	struct sclr_core_cfg *core;
-	struct sclr_img_cfg *img_cfg;
-	struct sclr_odma_cfg *odma_cfg;
-	struct sclr_mem img_mem, odma_mem;
-	struct sclr_size size;
-	struct sclr_rect crop;
-
-	if (inst >= SCL_MAX_INST || !h) {
-		TRACE_VPSS(DBG_ERR, "fbd pass2 tile: invalid inst(%d) h(%d)\n", inst, h);
-		return false;
+	int size_min, size_max = MAX(g_img_cfg[inst].mem.height * 3 / 2, g_img_cfg[inst].mem.width * 2);
+	if (!fbd_tile[inst]) {
+		size_min = MIN(g_img_cfg[inst].mem.height * 3 / 2, g_img_cfg[inst].mem.width * 2);
+		if (size_min > VPSS_HW_LIMIT_WIDTH) {
+			fbd_tile[inst] = 1;
+			size_min = VPSS_HW_LIMIT_WIDTH - VPSS_MIN_IMAGE_WIDTH;
+		}
+		sclr_odma_set_addr(inst,
+			g_odma_cfg[inst].mem.addr0 + g_odma_cfg[inst].mem.width * g_odma_cfg[inst].mem.height, 0, 0);
+	} else {
+		int last_w = VPSS_HW_LIMIT_WIDTH - VPSS_MIN_IMAGE_WIDTH;
+		size_min = MIN(g_img_cfg[inst].mem.height * 3 / 2, g_img_cfg[inst].mem.width * 2) - last_w;
+		sclr_odma_set_addr(inst,
+			g_odma_cfg[inst].mem.addr0 + last_w * size_max, 0, 0);
+		fbd_tile[inst] = 0;
 	}
-
-	core = sclr_get_cfg(inst);
-	img_cfg = sclr_img_get_cfg(inst);
-	odma_cfg = sclr_odma_get_cfg(inst);
-
-	/* IMG: only the row window changes. update=false keeps the cached cfg intact */
-	img_mem = img_cfg->mem;
-	img_mem.start_y = img_cfg->mem.start_y + y_off;
-	img_mem.height = h;
-	sclr_img_set_mem(inst, &img_mem, false);
-
-	/* SC (bypassed): keep src/crop/dst consistent with the tile size */
-	size.w = core->sc.src.w;
-	size.h = h;
-	sclr_set_input_size(inst, size, false);
-	crop.x = 0;
-	crop.y = 0;
-	crop.w = size.w;
-	crop.h = h;
-	sclr_set_crop(inst, crop, false);
-	size.w = core->sc.dst.w;
-	size.h = h;
-	sclr_set_output_size(inst, size);
-
-	/* ODMA: write this tile at the matching rows of the pass2 output */
-	odma_mem = odma_cfg->mem;
-	if ((odma_cfg->flip == SCL_FLIP_VFLIP) || (odma_cfg->flip == SCL_FLIP_HVFLIP))
-		odma_mem.start_y = odma_cfg->frame_size.h - y_off - h;
-	else
-		odma_mem.start_y = y_off;
-	odma_mem.height = h;
-	sclr_odma_set_mem(inst, &odma_mem);
-
-	TRACE_VPSS(DBG_DEBUG,
-		"sc%d fbd pass2 tile: img y(%d) h(%d), odma y(%d) h(%d) pitch_y(%d) addr0(0x%llx)\n",
-		inst, img_mem.start_y, img_mem.height, odma_mem.start_y,
-		odma_mem.height, odma_mem.pitch_y, odma_mem.addr0);
-
-	sclr_reg_force_up(inst);
-	return true;
+	_reg_write(reg_base + REG_SCL_IMG_CFG(inst),
+		(g_img_cfg[inst].csc_en << 12) | (g_img_cfg[inst].burst << 8) |
+		(SCL_FMT_Y_ONLY << 4));
+	_reg_write(reg_base + REG_SCL_IMG_SIZE(inst), ((size_max - 1) << 16) | (size_min - 1));
+	_reg_write(reg_base + REG_SCL_SRC_SIZE(inst), ((size_max - 1) << 16) | (size_min - 1));
+	_reg_write(reg_base + REG_SCL_CROP_SIZE(inst), ((size_max - 1) << 16) | (size_min - 1));
+	_reg_write(reg_base + REG_SCL_OUT_SIZE(inst), ((size_max - 1) << 16) | (size_min - 1));
+	_reg_write(reg_base + REG_SCL_ODMA_CFG(inst),
+		(g_odma_cfg[inst].flip << 16) |	(SCL_FMT_Y_ONLY << 8) | g_odma_cfg[inst].burst | BIT(1));
+	_reg_write(reg_base + REG_SCL_ODMA_WIDTH(inst), size_min - 1);
+	_reg_write(reg_base + REG_SCL_ODMA_HEIGHT(inst), size_max - 1);
+	_reg_write(reg_base + REG_SCL_ODMA_PITCH_Y(inst), size_min);
+	_reg_write(reg_base + REG_SCL_ODMA_PITCH_C(inst), 0);
+	_reg_write_mask(reg_base + REG_SCL_TOP_SHD(inst), BIT(0), BIT(0));
+	_reg_write_mask(reg_base + REG_SCL_TOP_IMG_CTRL(inst), BIT(1), BIT(1));
+	return fbd_tile[inst];
 }
+#endif
 
 static void _map_ctrl_to_img(struct sclr_ctrl_cfg *cfg,
 				 struct sclr_img_cfg *img_cfg)

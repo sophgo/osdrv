@@ -854,7 +854,6 @@ void sclr_img_reg_shadow_sel(u8 inst, bool read_shadow);
 void sclr_img_set_cfg(u8 inst, struct sclr_img_cfg *cfg);
 struct sclr_img_cfg *sclr_img_get_cfg(u8 inst);
 void sclr_vpss_sw_top_reset(u8 inst);
-void sclr_img_reset(u8 inst);
 void sclr_img_start(u8 inst);
 void sclr_slave_ready(u8 inst);
 void sclr_img_set_fmt(u8 inst, enum sclr_format fmt);
@@ -928,12 +927,6 @@ void sclr_engine_cmdq(u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
 void sclr_clr_cmdq(u8 inst);
 int sclr_set_fbd(u8 inst, struct sclr_fbd_cfg *cfg, bool is_update);
 struct sclr_fbd_cfg *sclr_fbd_get_cfg(u8 inst);
-void sclr_fbd_set_enable(u8 inst, bool enable);
-void sclr_cv84x6_fbd_set_active(u8 inst, bool active);
-bool sclr_cv84x6_fbd_get_active(u8 inst);
-void sclr_cv84x6_fbd_set_pass1(u8 inst, bool pass1);
-bool sclr_cv84x6_fbd_get_pass1(u8 inst);
-bool sclr_cv84x6_fbd_pass2_tile(u8 inst, u16 y_off, u16 h);
 struct sclr_csc_matrix *sclr_get_csc_mtrx(enum sclr_csc csc);
 
 u8 sclr_tile_cal_size(u8 inst, u16 out_l_end);
@@ -960,6 +953,7 @@ bool sclr_img_reg_shadow_mask(u8 inst, bool mask);
 #ifdef MEDIA_V3
 u32 sclr_get_srsc_cap_value(u8 inst);
 void sclr_sysc_cap_enable(s8 value);
+u8 sclr_fbd_end(u8 inst);
 #endif
 
 #endif  //_SCL_H_

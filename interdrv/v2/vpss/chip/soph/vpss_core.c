@@ -138,8 +138,7 @@ static void vpss_timer_core_update(void *data)
 		 // In units of 10 milliseconds
 		dev->vpss_cores[i].duty_ratio_long += (dev->vpss_cores[i].hw_duration_total / 10000);
 		dev->vpss_cores[i].hw_duration_total = 0;
-		if (dev->vpss_cores[i].int_cnt == pre_int[i])
-			dev->vpss_cores[i].fps = 0;
+		dev->vpss_cores[i].fps = dev->vpss_cores[i].int_cnt - pre_int[i];
 		pre_int[i] = dev->vpss_cores[i].int_cnt;
 	}
 }
