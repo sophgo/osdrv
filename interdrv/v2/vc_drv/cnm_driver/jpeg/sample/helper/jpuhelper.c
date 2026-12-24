@@ -17,6 +17,10 @@
 #include "jpu_helper.h"
 #include "vc_getopt.h"
 
+#ifndef MIN
+#define MIN(a,b)        (((a) < (b)) ? (a) : (b))
+#endif
+
 static size_t StoreYuvImageBurstFormat_V20(int chromaStride, Uint8 * dst, int picWidth, int picHeight, Uint32 bitDepth, PhysicalAddress addrY, PhysicalAddress addrCb, PhysicalAddress addrCr, int stride, FrameFormat format, int endian, CbCrInterLeave intlv, PackedFormat packed);
 // Figure A.6 - Zig-zag sequence of quantized DCT coefficients
 const int InvScanTable[64] = {
@@ -519,8 +523,8 @@ int getJpgEncOpenParamDefault(JpgEncOpenParam *pEncOP, EncConfigParam *pEncConfi
     //Currently only 2DC,2AC huffman table for 12-bit case
     //So, copy them to EX1 to EX2 to modeling rest 2 tables
     if (pEncOP->jpg12bit == TRUE){
-        memcpy(&pEncOP->huffVal[4][0], &pEncOP->huffVal[0][0], 4*256);
-        memcpy(&pEncOP->huffBits[4][0], &pEncOP->huffBits[0][0], 4*256);
+        memcpy(&pEncOP->huffVal[4][0], &pEncOP->huffVal[0][0], MIN(sizeof(pEncOP->huffVal[4][0]), 4*256));
+        memcpy(&pEncOP->huffBits[4][0], &pEncOP->huffBits[0][0], MIN(sizeof(pEncOP->huffBits[4][0]), 4*256));
     }
     vfree(mjpgParam);
 
@@ -639,8 +643,8 @@ BOOL GetJpgEncOpenParam(JpgEncOpenParam *pEncOP, EncConfigParam *pEncConfig)
         //Currently only 2DC,2AC huffman table for 12-bit case
         //So, copy them to EX1 to EX2 to modeling rest 2 tables
         if (pEncOP->jpg12bit){
-            memcpy(&pEncOP->huffVal[4][0], &pEncOP->huffVal[0][0], 4*256);
-            memcpy(&pEncOP->huffBits[4][0], &pEncOP->huffBits[0][0], 4*256);
+            memcpy(&pEncOP->huffVal[4][0], &pEncOP->huffVal[0][0], MIN(sizeof(pEncOP->huffVal[4][0]), 4*256));
+            memcpy(&pEncOP->huffBits[4][0], &pEncOP->huffBits[0][0], MIN(sizeof(pEncOP->huffBits[4][0]), 4*256));
         }
     }
     ret =  TRUE;

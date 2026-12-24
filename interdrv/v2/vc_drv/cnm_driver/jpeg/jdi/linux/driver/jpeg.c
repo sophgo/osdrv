@@ -95,6 +95,9 @@ static struct file *g_filp;
 
 #ifdef MEDIA_V3
 #define JPEG_TOP_RESET_REG          0x22000008
+/* X2 has no top EXT reg; the extension-address helpers below are A2-only
+ * (callers are compiled out under MEDIA_V3) and never run. */
+#define JPEG_TOP_REG_EXT            0x21000010
 #else
 #define JPEG_TOP_REG_EXT            0x21000010
 #define JPEG_TOP_RESET_REG          0x28103000
@@ -211,7 +214,7 @@ static DEFINE_MUTEX(s_jpu_lock);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
 static DECLARE_MUTEX(s_jpu_sem);
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
 static DEFINE_SEMAPHORE(s_jpu_sem, 1);
 #else
 static DEFINE_SEMAPHORE(s_jpu_sem);
@@ -225,32 +228,38 @@ static struct list_head s_inst_list_head = LIST_HEAD_INIT(s_inst_list_head);
 #define NPT_REG_SIZE                            0x300
 #define MJPEG_PIC_STATUS_REG(_inst_no)          (NPT_BASE + (_inst_no*NPT_REG_SIZE) + 0x004)
 
-#define ReadJpuRegister(core,addr)           platform_readl(s_jpu_register[core].phys_addr + addr, s_jpu_register[core].virt_addr + addr)
-#define WriteJpuRegister(core,addr, val)     platform_writel(s_jpu_register[core].phys_addr + addr, s_jpu_register[core].virt_addr + addr, val)
+#define ReadJpuRegister(core,addr)           platform_readl(core/MAX_NUM_JPU_CORE_CHIP, s_jpu_register[core].phys_addr + addr, s_jpu_register[core].virt_addr + addr)
+#define WriteJpuRegister(core,addr, val)     platform_writel(core/MAX_NUM_JPU_CORE_CHIP, s_jpu_register[core].phys_addr + addr, s_jpu_register[core].virt_addr + addr, val)
 
 
-extern int jpu_core_init_resources(unsigned int core_num);
+extern int jpu_core_init_resources(void);
 extern void jpu_core_cleanup_resources(void);
 
 uint32_t jpu_get_extension_address(int core_idx)
 {
     uint32_t origin_value = 0;
+    uint32_t ret = 0;
     int shift = 0;
 
-    shift = (core_idx + 1) * 4;
-    origin_value = platform_readl(JPEG_TOP_REG_EXT, virt_top_addr_ext);
-    return ((origin_value >> shift) & 0xf);
+    shift = (core_idx%MAX_NUM_JPU_CORE_CHIP + 1) * 4;
+    mutex_lock(&s_jpu_lock);
+    origin_value = platform_readl(core_idx/MAX_NUM_JPU_CORE_CHIP, JPEG_TOP_REG_EXT, virt_top_addr_ext);
+    ret = ((origin_value >> shift) & 0xf);
+    mutex_unlock(&s_jpu_lock);
+    return ret;
 }
 
 void jpu_set_extension_address(int core_idx, uint32_t addr)
 {
     uint32_t origin_value = 0;
     uint32_t bit_mask = 0;
+    uint32_t new_value = 0;
     int shift = 0;
+    int soc_idx = core_idx/MAX_NUM_JPU_CORE_CHIP;
 
     DPRINTK("[JPUDRV] jpu_set_extension_address: core_idx=%d, addr=0x%lx\n", core_idx, addr);
 
-    switch (core_idx) {
+    switch (core_idx%MAX_NUM_JPU_CORE_CHIP) {
         case 0:  // jpu core 0
             bit_mask = 0xffffff0f;
             shift = 4;
@@ -272,8 +281,11 @@ void jpu_set_extension_address(int core_idx, uint32_t addr)
             return;
     }
 
-    origin_value = platform_readl(JPEG_TOP_REG_EXT, virt_top_addr_ext);
-    platform_writel(JPEG_TOP_REG_EXT, virt_top_addr_ext, (origin_value & bit_mask) | ((addr & 0xf) << shift));
+    mutex_lock(&s_jpu_lock);
+    origin_value = platform_readl(soc_idx, JPEG_TOP_REG_EXT, virt_top_addr_ext);
+    new_value = (origin_value & bit_mask) | ((addr & 0xf) << shift);
+    platform_writel(soc_idx, JPEG_TOP_REG_EXT, virt_top_addr_ext, new_value);
+    mutex_unlock(&s_jpu_lock);
     return;
 }
 
@@ -282,8 +294,9 @@ void jpu_sw_top_reset(int core_idx)
     uint32_t origin_value = 0;
     uint32_t bit_mask = 0;
     unsigned long virt_top_reset_addr = 0;
+    int soc_idx = core_idx/MAX_NUM_JPU_CORE_CHIP;
 
-    switch (core_idx) {
+    switch (core_idx%MAX_NUM_JPU_CORE_CHIP) {
 #ifdef MEDIA_V3
         case 0:  // jpu core 0
             bit_mask = 1 << 1;
@@ -316,7 +329,7 @@ void jpu_sw_top_reset(int core_idx)
 
     mutex_lock(&s_jpu_lock);
     virt_top_reset_addr = (unsigned long)platform_ioremap(JPEG_TOP_RESET_REG, 4);
-    origin_value = platform_readl(JPEG_TOP_RESET_REG, virt_top_reset_addr);
+    origin_value = platform_readl(soc_idx, JPEG_TOP_RESET_REG, virt_top_reset_addr);
     DPRINTK("[JPUDRV] jpu_top_reset: origin_value = 0x%lx\n", origin_value);
     /* The final write-back of origin_value is what releases reset. If a
      * previous pulse left this core's reset bit stuck at the asserted level,
@@ -329,13 +342,13 @@ void jpu_sw_top_reset(int core_idx)
      */
 #ifdef MEDIA_V3
     origin_value &= ~bit_mask;
-    platform_writel(JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value | bit_mask);
+    platform_writel(soc_idx, JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value | bit_mask);
 #else
     origin_value |= ~bit_mask;
-    platform_writel(JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value & bit_mask);
+    platform_writel(soc_idx, JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value & bit_mask);
 #endif
     udelay(10);
-    platform_writel(JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value);
+    platform_writel(soc_idx, JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value);
     /* verify the reset bit actually returned to the released level; a stuck
      * bit leaves the core in reset (MMIO reads 0, no irq) and only a retry
      * can release it. The "still asserted" test differs by polarity. */
@@ -343,18 +356,18 @@ void jpu_sw_top_reset(int core_idx)
         int retry;
         for (retry = 0; retry < 3; retry++) {
 #ifdef MEDIA_V3
-            if (!(platform_readl(JPEG_TOP_RESET_REG, virt_top_reset_addr) & bit_mask))
+            if (!(platform_readl(soc_idx, JPEG_TOP_RESET_REG, virt_top_reset_addr) & bit_mask))
                 break;
 #else
-            if (platform_readl(JPEG_TOP_RESET_REG, virt_top_reset_addr) & ~bit_mask)
+            if (platform_readl(soc_idx, JPEG_TOP_RESET_REG, virt_top_reset_addr) & ~bit_mask)
                 break;
 #endif
-            platform_writel(JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value);
+            platform_writel(soc_idx, JPEG_TOP_RESET_REG, virt_top_reset_addr, origin_value);
             udelay(10);
         }
         if (retry >= 3)
             JLOG(ERR, "[JPUDRV] jpu_top_reset: core %d reset bit stuck, reg=0x%x\n",
-                 core_idx, platform_readl(JPEG_TOP_RESET_REG, virt_top_reset_addr));
+                 core_idx, platform_readl(soc_idx, JPEG_TOP_RESET_REG, virt_top_reset_addr));
     }
     platform_iounmap((void *)virt_top_reset_addr);
     mutex_unlock(&s_jpu_lock);
@@ -367,7 +380,7 @@ static int jpu_alloc_dma_buffer(jpudrv_buffer_t *jb)
     if (!jb)
         return -1;
 #ifdef JPU_SUPPORT_ION_MEMORY
-    if (base_ion_alloc((uint64_t *)&jb->phys_addr, (void **)&jb->virt_addr, "jpeg_ion", jb->size, jb->is_cached) != 0) {
+    if (platform_base_ion_alloc(jb->soc_idx, (uint64_t *)&jb->phys_addr, (void **)&jb->virt_addr, "jpeg_ion", jb->size, jb->is_cached) != 0) {
         JLOG(ERR, "[JPUDRV] Physical memory allocation error size=%lu\n", jb->size);
         return -1;
     }
@@ -391,7 +404,7 @@ static void jpu_free_dma_buffer(jpudrv_buffer_t *jb)
     }
     if (jb->base)
 #ifdef JPU_SUPPORT_ION_MEMORY
-        base_ion_free(jb->phys_addr);
+        platform_base_ion_free(jb->soc_idx, jb->phys_addr);
 #else
         dma_free_coherent(jpu_dev, PAGE_ALIGN(jb->size), (void *)jb->base, jb->phys_addr);
 #endif
@@ -421,7 +434,7 @@ int jpu_flush_cache(jpudrv_buffer_t *jb)
 
 int get_max_num_jpu_core(void) {
 
-    return MAX_NUM_JPU_CORE;
+    return MAX_NUM_JPU_CORE_CHIP*platform_get_soc_cnt();
 }
 
 irqreturn_t jpu_irq_handler(int param, void *dev_id)
@@ -443,7 +456,7 @@ irqreturn_t jpu_irq_handler(int param, void *dev_id)
     core = param;
 #endif
 
-	platform_disable_irq(s_jpu_irq[core]);
+	platform_disable_irq(core/MAX_NUM_JPU_CORE_CHIP, s_jpu_irq[core%MAX_NUM_JPU_CORE_CHIP]);
     jpu_core_irq_count[core]++;
     irq_status[core] = 0;
 
@@ -493,7 +506,7 @@ int jpu_enable_irq(int core_idx)
         jpu_core_irq_count[core_idx] = 0;
         return 0;
     }
-    platform_enable_irq(s_jpu_irq[core_idx]);
+    platform_enable_irq(core_idx/MAX_NUM_JPU_CORE_CHIP, s_jpu_irq[core_idx%MAX_NUM_JPU_CORE_CHIP]);
     jpu_core_irq_count[core_idx]--;
     irq_status[core_idx] = 1;
 
@@ -838,7 +851,8 @@ int jpeg_drv_resume(struct platform_device *pdev)
 
 static int jpuinfo_show(struct seq_file *m, void *v)
 {
-    int len = 0, core_idx = 0, j = 0;
+    int core_idx = 0;
+    u32 bw_r, bw_w;
     struct timespec64 ts;
     u64 currentTs;
 
@@ -847,10 +861,17 @@ static int jpuinfo_show(struct seq_file *m, void *v)
 
 
     for (core_idx = 0; core_idx < get_max_num_jpu_core(); core_idx++) {
-        seq_printf(m, "{\"jpu_coreid\":%d, \"instance_count\":%d, \"usage(instant|long)\":%d%%|%llu%%,\n", core_idx, s_jpu_open_ref_count,
+        seq_printf(m, "{\"jpu_coreid\":%d, \"instance_count\":%d, \"usage(instant|long)\":%d%%|%llu%%", core_idx, s_jpu_open_ref_count,
             s_jpu_usage_info.jpu_instant_usage[core_idx],
             s_jpu_usage_info.jpu_total_time_in_ms[core_idx] > 0?
             s_jpu_usage_info.jpu_working_time_in_ms[core_idx] * 100 / s_jpu_usage_info.jpu_total_time_in_ms[core_idx] : 0);
+
+        /* per-core jpgN BWC counters; absent -> skip the field */
+        if (vc_bw_jpg_dmbps(core_idx / MAX_NUM_JPU_CORE_CHIP,
+                            core_idx % MAX_NUM_JPU_CORE_CHIP, &bw_r, &bw_w))
+            seq_printf(m, ", \"ddr\":\"r=%u.%u w=%u.%u MB/s\"",
+                bw_r / 10, bw_r % 10, bw_w / 10, bw_w % 10);
+        seq_printf(m, ",\n");
     }
 
 
@@ -914,7 +935,7 @@ int jpeg_platform_init(struct platform_device *pdev)
         atomic_set(&s_interrupt_flag[i], 0);
     }
 
-    jpu_core_init_resources(MAX_NUM_JPU_CORE);
+    jpu_core_init_resources();
     s_instance_pool.base = 0;
     for(i = 0; i < MAX_NUM_JPU_CORE; i++) {
 
@@ -925,7 +946,7 @@ int jpeg_platform_init(struct platform_device *pdev)
             s_jpu_register[i].phys_addr = res->start;
             s_jpu_register[i].size  = resource_size(res);
         } else {
-            s_jpu_register[i].phys_addr = s_jpu_reg_phy_base[i];
+            s_jpu_register[i].phys_addr = s_jpu_reg_phy_base[i%MAX_NUM_JPU_CORE_CHIP];
             s_jpu_register[i].size      = JPU_REG_SIZE;
         }
         s_jpu_register[i].virt_addr = (unsigned long)platform_ioremap(s_jpu_register[i].phys_addr, s_jpu_register[i].size);
@@ -997,6 +1018,10 @@ void jpeg_platform_exit(void)
 {
     int i;
     DPRINTK("[JPUDRV] [+]jpeg_exit\n");
+
+    /* The monitor work re-queues itself while a JPEG instance is open. Make sure
+     * no run of it is left armed: its timer lives in this module's memory. */
+    cancel_delayed_work_sync(&jpu_monitor_work);
 
     if (s_instance_pool.base) {
         vfree((const void *)s_instance_pool.base);

@@ -106,7 +106,9 @@ static const unsigned long s_vpu_stat_cycles_hz[MAX_NUM_VPU_CORE] = {
 
 typedef struct vpu_drv_context_t {
     struct fasync_struct *async_queue;
-    unsigned long interrupt_reason[MAX_NUM_INSTANCE * MAX_NUM_VPU_CORE];
+    /* One slot per instance of this core: the struct is already per core, so
+     * the index must not include the core number again. */
+    unsigned long interrupt_reason[MAX_NUM_INSTANCE];
     u32 open_count;                     /*!<< device reference count. Not instance count */
     int support_cq;
 } vpu_drv_context_t;
@@ -586,18 +588,19 @@ static vpudrv_instance_pool_t *get_instance_pool_handle(u32 core)
     return (vpudrv_instance_pool_t *)vip_base;
 }
 
-#define	ReadVpuRegister(addr)         platform_readl(s_vpu_register[core].phys_addr + addr, s_vpu_register[core].virt_addr + addr)
-#define	WriteVpuRegister(addr, val)   platform_writel(s_vpu_register[core].phys_addr + addr, s_vpu_register[core].virt_addr + addr, val)
+#define	ReadVpuRegister(addr)         platform_readl(core/MAX_NUM_VPU_CORE_CHIP, s_vpu_register[core].phys_addr + addr, s_vpu_register[core].virt_addr + addr)
+#define	WriteVpuRegister(addr, val)   platform_writel(core/MAX_NUM_VPU_CORE_CHIP, s_vpu_register[core].phys_addr + addr, s_vpu_register[core].virt_addr + addr, val)
 
 static int vpu_alloc_dma_buffer(vpudrv_buffer_t *vb, char* buf_name)
 {
     char ion_name[32] = {0};
+    int soc_idx = vb->core_idx/MAX_NUM_VPU_CORE_CHIP;
     if (!vb)
         return -1;
 
 #ifdef VPU_SUPPORT_ION_MEMORY
     sprintf(ion_name, "VCODEC_%d_%s", vb->core_idx, buf_name);
-    if (base_ion_alloc((uint64_t *)&vb->phys_addr, (void **)&vb->virt_addr, ion_name, vb->size, vb->is_cached) != 0) {
+    if (platform_base_ion_alloc(soc_idx, (uint64_t *)&vb->phys_addr, (void **)&vb->virt_addr, ion_name, vb->size, vb->is_cached) != 0) {
         VLOG(ERR,"[VDI] fail to allocate ion memory. size=%ld\n", vb->size);
         return -1;
     }
@@ -712,7 +715,7 @@ static void vpu_free_dma_buffer(vpudrv_buffer_t *vb)
 
 #ifdef VPU_SUPPORT_ION_MEMORY
     if (vb->base != 0)
-        base_ion_free(vb->phys_addr);
+        platform_base_ion_free(vb->core_idx/MAX_NUM_VPU_CORE_CHIP, vb->phys_addr);
 #else
     if (vb->base)
         dma_free_coherent(vpu_dev, PAGE_ALIGN(vb->size), (void *)vb->base, vb->phys_addr);
@@ -1418,16 +1421,16 @@ long vpu_wait_interrupt(vpudrv_intr_info_t *info)
     intr_reason_in_q = 0;
     interrupt_flag_in_q = kfifo_out_spinlocked(&s_interrupt_pending_q[core_idx*MAX_NUM_INSTANCE+intr_inst_index], &intr_reason_in_q, sizeof(u32), &s_kfifo_lock);
     if (interrupt_flag_in_q > 0) {
-        dev->interrupt_reason[core_idx*MAX_NUM_INSTANCE+intr_inst_index] = intr_reason_in_q;
+        dev->interrupt_reason[intr_inst_index] = intr_reason_in_q;
     }
     else {
-        dev->interrupt_reason[core_idx*MAX_NUM_INSTANCE+intr_inst_index] = 0;
+        dev->interrupt_reason[intr_inst_index] = 0;
     }
 
-    VLOG(TRACE, "[VPUDRV] inst_index(%d), s_interrupt_flag(%d), reason(0x%08lx)\n", intr_inst_index, s_interrupt_flag[core_idx*MAX_NUM_INSTANCE+intr_inst_index], dev->interrupt_reason[core_idx*MAX_NUM_INSTANCE+intr_inst_index]);
-    info->intr_reason = dev->interrupt_reason[core_idx*MAX_NUM_INSTANCE+intr_inst_index];
+    VLOG(TRACE, "[VPUDRV] inst_index(%d), s_interrupt_flag(%d), reason(0x%08lx)\n", intr_inst_index, s_interrupt_flag[core_idx*MAX_NUM_INSTANCE+intr_inst_index], dev->interrupt_reason[intr_inst_index]);
+    info->intr_reason = dev->interrupt_reason[intr_inst_index];
     s_interrupt_flag[core_idx*MAX_NUM_INSTANCE+intr_inst_index] = 0;
-    dev->interrupt_reason[core_idx*MAX_NUM_INSTANCE+intr_inst_index] = 0;
+    dev->interrupt_reason[intr_inst_index] = 0;
 
     if (info->intr_reason & (1<<INT_WAVE5_DEC_PIC)) {
         s_vpu_usage_info.vpu_stat_fps[core_idx] += 1;
@@ -1491,33 +1494,34 @@ ssize_t vpu_op_write(const char *buf, size_t len)
 void vpu_top_reset(unsigned long core_idx)
 {
     unsigned int reg_val;
+    int soc_idx = core_idx/MAX_NUM_VPU_CORE_CHIP;
 #ifdef MEDIA_V3
-    reg_val = platform_readl(s_vpu_top_register[core_idx].phys_addr + TOP_SET, s_vpu_top_register[core_idx].virt_addr + TOP_SET);
+    reg_val = platform_readl(soc_idx, s_vpu_top_register[core_idx].phys_addr + TOP_SET, s_vpu_top_register[core_idx].virt_addr + TOP_SET);
     reg_val |= 1;
-    platform_writel(s_vpu_top_register[core_idx].phys_addr + TOP_SET, s_vpu_top_register[core_idx].virt_addr + TOP_SET, reg_val);
+    platform_writel(soc_idx, s_vpu_top_register[core_idx].phys_addr + TOP_SET, s_vpu_top_register[core_idx].virt_addr + TOP_SET, reg_val);
 
     reg_val &= ~(1);
-    platform_writel(s_vpu_top_register[core_idx].phys_addr + TOP_SET, s_vpu_top_register[core_idx].virt_addr + TOP_SET, reg_val);
+    platform_writel(soc_idx, s_vpu_top_register[core_idx].phys_addr + TOP_SET, s_vpu_top_register[core_idx].virt_addr + TOP_SET, reg_val);
 #else
     unsigned int *top_reg_virt_addr;
     top_reg_virt_addr = (unsigned int *)platform_ioremap(0x28103000, 4);
-    reg_val = platform_readl(0x28103000, top_reg_virt_addr);
+    reg_val = platform_readl(soc_idx, 0x28103000, top_reg_virt_addr);
 
-    if (core_idx == 0)
+    if ((core_idx%MAX_NUM_VPU_CORE_CHIP) == 0)
         reg_val &= ~(1<<17);//vesys_ve
-    else if (core_idx == 1)
+    else if ((core_idx%MAX_NUM_VPU_CORE_CHIP) == 1)
         reg_val &= ~(1<<9);//vdsys0_vd
-    else if (core_idx == 2)
+    else if ((core_idx%MAX_NUM_VPU_CORE_CHIP) == 2)
         reg_val &= ~(1<<13);//vdsys1_vd
-    platform_writel(0x28103000, top_reg_virt_addr, reg_val);
+    platform_writel(soc_idx, 0x28103000, top_reg_virt_addr, reg_val);
 
-    if (core_idx == 0)
+    if ((core_idx%MAX_NUM_VPU_CORE_CHIP) == 0)
         reg_val |= (1<<17);//vesys_ve
-    else if (core_idx == 1)
+    else if ((core_idx%MAX_NUM_VPU_CORE_CHIP) == 1)
         reg_val |= (1<<9);//vdsys0_vd
-    else if (core_idx == 2)
+    else if ((core_idx%MAX_NUM_VPU_CORE_CHIP) == 2)
         reg_val |= (1<<13);//vdsys1_vd
-    platform_writel(0x28103000, top_reg_virt_addr, reg_val);
+    platform_writel(soc_idx, 0x28103000, top_reg_virt_addr, reg_val);
 
     platform_iounmap((void *)top_reg_virt_addr);
 #endif
@@ -1572,8 +1576,13 @@ int vpu_op_close(int core_idx)
 
     gfilp[core_idx]= NULL;
 
-    // when all core idle, stop vpuinfo thread
-    if (!gfilp[0] && !gfilp[1] && !gfilp[2] && s_vpu_monitor_task) {
+    // when all cores are idle, stop the vpuinfo thread (every core, not only
+    // the first three: this chip has five)
+    for (i = 0; i < MAX_NUM_VPU_CORE; i++) {
+        if (gfilp[i])
+            break;
+    }
+    if (i == MAX_NUM_VPU_CORE && s_vpu_monitor_task) {
         kthread_stop(s_vpu_monitor_task);
         s_vpu_monitor_task = NULL;
         VLOG(INFO, "vpu monitor thread released\n");
@@ -1663,32 +1672,45 @@ int check_vpu_core_busy(vpu_statistic_info_t *vpu_usage_info, int coreIdx)
 }
 
 
-static int vpuinfo_show(struct seq_file *m, void *v)
+/* One line per core, venc core0 and vdec core1..N share the layout;
+ * optional tail fields are appended stream-style by their providers. */
+static void vpuinfo_core_line(struct seq_file *m, int i)
 {
-    int i = 0, j = 0, vdec_chn_idx = 0, vdec_instance_num;
-    int success_not_get = 0;
-    seq_printf(m, "{\"venc_coreid\":%d, \"link_num\":%d, \"usage(instant|long)\":%d%%|%llu%%, \"fps\":%d, \"hw_time_per_frame_avg\":%llu, \"hw_time_per_frame_cur\":%u, \"status:%s\"}\n", i, s_vpu_usage_info.vpu_open_ref_count[i],
+    u32 bw_r, bw_w;
+
+    seq_printf(m, "{\"%s_coreid\":%d, \"link_num\":%d, \"usage(instant|long)\":%d%%|%llu%%, \"fps\":%d, \"hw_time_per_frame_avg\":%llu, \"hw_time_per_frame_cur\":%u, \"status:%s\"",
+        i ? "vdec" : "venc", i, s_vpu_usage_info.vpu_open_ref_count[i],
         s_vpu_usage_info.vpu_instant_usage[i], s_vpu_usage_info.vpu_total_time_in_ms[i]?(s_vpu_usage_info.vpu_working_time_in_ms[i]*100/s_vpu_usage_info.vpu_total_time_in_ms[i]):0,
         s_vpu_usage_info.vpu_realtime_fps[i],
         s_vpu_usage_info.vpu_stat_frames_total[i]?(s_vpu_usage_info.vpu_stat_cycles_total[i]/(s_vpu_stat_cycles_hz[i]/1000000)/s_vpu_usage_info.vpu_stat_frames_total[i]):0,
         s_vpu_usage_info.vpu_hw_time_per_frame_cur[i],
         atomic_read(&s_vpu_usage_info.vpu_busy_status[i]) > 0 ? "Engaged" : "IDLE");
+    /* core i -> BWC sys i (venc0 = vesys, vdec i = vdsys[i-1]); X2 cv84x6 only */
+    /* core i of the chips present: local core 0 = vesys, 1..n = vdsys n-1 */
+    if (vc_bw_sys_dmbps(i / MAX_NUM_VPU_CORE_CHIP, i % MAX_NUM_VPU_CORE_CHIP, &bw_r, &bw_w))
+        seq_printf(m, ", \"ddr\":\"r=%u.%u w=%u.%u MB/s\"",
+            bw_r / 10, bw_r % 10, bw_w / 10, bw_w % 10);
+    seq_printf(m, "}\n");
+}
 
-    for (j = 0; j < s_vpu_usage_info.vpu_open_ref_count[i]; j++) {
+static int vpuinfo_show(struct seq_file *m, void *v)
+{
+    int i = 0, j = 0, vdec_chn_idx = 0, vdec_instance_num;
+    int success_not_get = 0;
+
+    vpuinfo_core_line(m, i); /* venc core0 */
+
+    for (j = 0; j < s_vpu_usage_info.vpu_open_ref_count[i] && j < MAX_NUM_INSTANCE; j++) {
         channel_info info = s_vpu_usage_info.vpu_channel_info[i][j];
         seq_printf(m,"\t{\"channel\" : %d, \"res\" : %dx%d, \"in_frames\" : %d, \"out_frames\" : %d, \"fail_frames\" : %d, \"success_not_get\" : %d\"}, \n",
                     j, info.pic_width, info.pic_height, info.in_frame, info.out_frame, info.frames_fail, info.frames_not_get);
     }
 
     // decoder
-    for(i = 1; i < MAX_NUM_VPU_CORE; i++) {
+    /* only the decode cores of the chips that are present */
+    for(i = 1; i < MAX_NUM_VPU_CORE_CHIP*platform_get_soc_cnt(); i++) {
 
-        seq_printf(m, "{\"vdec_coreid\":%d, \"link_num\":%d, \"usage(instant|long)\":%d%%|%llu%%, \"fps\":%d, \"hw_time_per_frame_avg\":%llu, \"hw_time_per_frame_cur\":%u, \"status:%s\"}\n", i, s_vpu_usage_info.vpu_open_ref_count[i], \
-                s_vpu_usage_info.vpu_instant_usage[i], s_vpu_usage_info.vpu_total_time_in_ms[i]?(s_vpu_usage_info.vpu_working_time_in_ms[i]*100/s_vpu_usage_info.vpu_total_time_in_ms[i]):0, \
-                s_vpu_usage_info.vpu_realtime_fps[i], \
-                s_vpu_usage_info.vpu_stat_frames_total[i]?(s_vpu_usage_info.vpu_stat_cycles_total[i]*1000000ULL/s_vpu_stat_cycles_hz[i]/s_vpu_usage_info.vpu_stat_frames_total[i]):0, \
-                s_vpu_usage_info.vpu_hw_time_per_frame_cur[i], \
-                atomic_read(&s_vpu_usage_info.vpu_busy_status[i]) > 0 ? "Engaged" : "IDLE");
+        vpuinfo_core_line(m, i);
 
 
         for(vdec_chn_idx = 0, vdec_instance_num = 0; vdec_chn_idx < MAX_NUM_INSTANCE; vdec_chn_idx++) {
@@ -1813,18 +1835,18 @@ int vpu_drv_platform_init(struct platform_device *pdev)
             s_vpu_register[i].size = res->end - res->start;
             VLOG(TRACE, "[VPUDRV] : vpu base address get from platform driver physical base addr==0x%lx, virtual base=0x%lx, core idx = %d\n", s_vpu_register[i].phys_addr , s_vpu_register[i].virt_addr, i);
         } else {
-            s_vpu_register[i].phys_addr = s_vpu_reg_phy_base[i];
+            s_vpu_register[i].phys_addr = s_vpu_reg_phy_base[i % MAX_NUM_VPU_CORE_CHIP];
             s_vpu_register[i].size = VPU_REG_SIZE;
             VLOG(TRACE, "[VPUDRV] : vpu base address get from defined value physical base addr==0x%lx, virtual base=0x%lx, core idx = %d\n", s_vpu_register[i].phys_addr, s_vpu_register[i].virt_addr, i);
         }
         s_vpu_register[i].virt_addr = (unsigned long)platform_ioremap(s_vpu_register[i].phys_addr, s_vpu_register[i].size);
 
 #if defined(MEDIA_V3)
-        s_vpu_top_register[i].phys_addr = s_vpu_top_phy_base[i];
+        s_vpu_top_register[i].phys_addr = s_vpu_top_phy_base[i % MAX_NUM_VPU_CORE_CHIP];
         s_vpu_top_register[i].size = VPU_REG_SIZE;
         s_vpu_top_register[i].virt_addr = (unsigned long)platform_ioremap(s_vpu_top_register[i].phys_addr, s_vpu_top_register[i].size);
 
-        s_vpu_mmu_entry[i].phys_addr = s_vpu_mmu_entry_base[i];
+        s_vpu_mmu_entry[i].phys_addr = s_vpu_mmu_entry_base[i % MAX_NUM_VPU_CORE_CHIP];
         s_vpu_mmu_entry[i].size = VPU_REG_SIZE;
         s_vpu_mmu_entry[i].virt_addr = (unsigned long)platform_ioremap(s_vpu_mmu_entry[i].phys_addr, s_vpu_mmu_entry[i].size);
 #endif
@@ -1878,8 +1900,22 @@ int vpu_drv_platform_init(struct platform_device *pdev)
 
 int vpu_drv_platform_exit(void)
 {
+    struct task_struct *monitor_task = NULL;
     int i;
     VLOG(INFO, "[VPUDRV][+]\n");
+
+    /* Stop the usage-monitor thread before anything it looks at is released.
+     * It is started when a core is opened and normally ends when the last core
+     * closes, but the module can be unloaded without that: the thread would
+     * then run on in module memory that is about to be freed. */
+    mutex_lock(&s_vpu_lock);
+    if (s_vpu_monitor_task) {
+        monitor_task = s_vpu_monitor_task;
+        s_vpu_monitor_task = NULL;
+    }
+    mutex_unlock(&s_vpu_lock);
+    if (monitor_task)
+        kthread_stop(monitor_task);
 
     for (i=0; i< MAX_NUM_VPU_CORE; i++) {
         if (s_instance_pool[i].base) {
@@ -2274,13 +2310,13 @@ static int wave_sleep_wake(u32 core, int mode)
         codeSize = (WAVE5_MAX_CODE_BUF_SIZE&~0xfff);
 
 #if defined(MEDIA_V3)
-        originValue = platform_readl(s_vpu_top_register[core].phys_addr + TOP_ADDR_EXT, s_vpu_top_register[core].virt_addr + TOP_ADDR_EXT);
-        platform_writel(s_vpu_top_register[core].phys_addr + TOP_ADDR_EXT, s_vpu_top_register[core].virt_addr + TOP_ADDR_EXT, (codeBase>>32) | originValue);
+        originValue = platform_readl(core/MAX_NUM_VPU_CORE_CHIP, s_vpu_top_register[core].phys_addr + TOP_ADDR_EXT, s_vpu_top_register[core].virt_addr + TOP_ADDR_EXT);
+        platform_writel(core/MAX_NUM_VPU_CORE_CHIP, s_vpu_top_register[core].phys_addr + TOP_ADDR_EXT, s_vpu_top_register[core].virt_addr + TOP_ADDR_EXT, (codeBase>>32) | originValue);
 #else
-        if (core == 0) {
+        if (core%MAX_NUM_VPU_CORE_CHIP == 0) {
             unsigned int *reg_addr = platform_ioremap(VE_TOP_EXT_ADDR, 4);
-            originValue = platform_readl(VE_TOP_EXT_ADDR, reg_addr);
-            platform_writel(VE_TOP_EXT_ADDR, reg_addr, (codeBase>>32) | originValue);
+            originValue = platform_readl(core/MAX_NUM_VPU_CORE_CHIP, VE_TOP_EXT_ADDR, reg_addr);
+            platform_writel(core/MAX_NUM_VPU_CORE_CHIP, VE_TOP_EXT_ADDR, reg_addr, (codeBase>>32) | originValue);
             platform_iounmap((void *)reg_addr);
         } else {
             WriteVpuFIORegister(core, 0xFEC0, codeBase>>32);

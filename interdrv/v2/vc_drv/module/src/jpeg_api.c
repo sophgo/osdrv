@@ -18,7 +18,6 @@
 #include "ion.h"
 #include "datastructure.h"
 #include "platform.h"
-#include "cdma.h"
 
 #ifdef MAX
 #undef MAX
@@ -77,6 +76,7 @@ typedef struct {
     int                 header_mode;
     int                 core_idx;
     int                 valid_cnt;
+    int                 soc_idx;
     jpeg_rc_context     rc_context;
 }JPEG_ENC_HANDLE;
 
@@ -119,6 +119,7 @@ typedef struct {
     mmf_bind_dest_s     bind_dst;
     /* Attached vb pool id for decode framebuffer, VB_INVALID_POOLID means not attached. */
     vb_pool             frame_buffer_vb_pool;
+    int                 soc_idx;
     struct vb_jobs_t    jobs;
 } JPEG_DEC_HANDLE;
 
@@ -307,7 +308,7 @@ static int fill_vbbuffer(JPEG_DEC_HANDLE *pst_handle, FrameBuffer frame_buffer)
     src_chn.dev_id = 0;
     src_chn.chn_id = pst_handle->channel_index;
 
-    blk = vb_phys_addr2handle(frame_buffer.bufY);
+    blk = platform_vb_phys_addr2handle(pst_handle->soc_idx, frame_buffer.bufY);
     vb = (struct vb_s *)blk;
     vb_buf = &vb->buf;
     atomic_fetch_add(1, &vb->usr_cnt);
@@ -565,7 +566,7 @@ static void _calc_slice_height(JpgEncOpenParam* open_param, Uint32 slice_height)
 }
 
 static int is_cross_4g(uint64_t addr, uint64_t size, uint64_t ref_addr) {
-    if(addr == NULL || ref_addr == NULL)
+    if(addr == 0 || ref_addr == 0)
         return 0;
     return ((addr >> 32) != (ref_addr >> 32)) || ((addr >> 32) != ((addr + size) >> 32));
 }
@@ -577,6 +578,15 @@ int jpeg_enc_open(drv_jpg_handle handle, drv_jpg_config config)
 
     if(!pst_handle)
         return ret;
+
+    /* Devices are fixed once the driver is loaded: refuse a device index
+     * that does not exist here, instead of failing on every register
+     * access of the channel. */
+    if (config.soc_idx < 0 || config.soc_idx >= platform_get_soc_cnt()) {
+        JLOG(ERR, "invalid soc_idx %d, only %d device(s) present\n",
+             config.soc_idx, platform_get_soc_cnt());
+        return ret;
+    }
 
     pst_handle->config = vzalloc(sizeof(EncConfigParam));
     if (pst_handle->config == NULL) {
@@ -591,6 +601,7 @@ int jpeg_enc_open(drv_jpg_handle handle, drv_jpg_config config)
     pst_handle->config->chromaInterleave = (CbCrInterLeave)config.u.enc.chromaInterleave;
     pst_handle->config->rotation = config.u.enc.rotAngle * 90;
     pst_handle->config->mirror = config.u.enc.mirDir;
+    pst_handle->soc_idx = config.soc_idx;
     if(config.u.enc.bitstreamBufSize <= MIN_BS_SIZE) {
         if(config.u.enc.external_bs_addr)
         {
@@ -629,6 +640,7 @@ int jpeg_enc_open(drv_jpg_handle handle, drv_jpg_config config)
     if(!config.u.enc.external_bs_addr ||
         is_cross_4g(config.u.enc.external_bs_addr, pst_handle->stream_buffer.size, config.u.enc.external_bs_addr)){
         pst_handle->stream_buffer.is_cached = 0;
+        pst_handle->stream_buffer.soc_idx = pst_handle->soc_idx;
         if (jdi_allocate_dma_memory(&pst_handle->stream_buffer) < 0) {
             JLOG(ERR, "fail to allocate bitstream buffer\n" );
             goto ERR_ENC_INIT;
@@ -638,11 +650,13 @@ int jpeg_enc_open(drv_jpg_handle handle, drv_jpg_config config)
         pst_handle->stream_buffer.virt_addr = (unsigned long)phys_to_virt(config.u.enc.external_bs_addr);
         pst_handle->stream_buffer.base = 0;
         pst_handle->stream_buffer.is_cached = 1;  // external memory must be invalidate/flush
+        pst_handle->stream_buffer.soc_idx = pst_handle->soc_idx;
         jdi_insert_external_memory(&pst_handle->stream_buffer);
     }
 
     pst_handle->header_buffer.size = JPEG_HEADER_BUFFER_SIZE;
     pst_handle->header_buffer.is_cached = 0;
+    pst_handle->header_buffer.soc_idx = pst_handle->soc_idx;
     if (jdi_allocate_dma_memory(&pst_handle->header_buffer) < 0) {
         JLOG(ERR, "fail to allocate jpeg header bitstream buffer\n" );
         goto ERR_ENC_INIT;
@@ -713,6 +727,15 @@ int jpeg_dec_open(drv_jpg_handle handle, drv_jpg_config config)
     if (!pst_handle)
         return ret;
 
+    /* Devices are fixed once the driver is loaded: refuse a device index
+     * that does not exist here, instead of failing on every register
+     * access of the channel. */
+    if (config.soc_idx < 0 || config.soc_idx >= platform_get_soc_cnt()) {
+        JLOG(ERR, "invalid soc_idx %d, only %d device(s) present\n",
+             config.soc_idx, platform_get_soc_cnt());
+        return ret;
+    }
+
     if(config.u.dec.iDataLen < MIN_BS_SIZE)
         pst_handle->stream_buffer.size = STREAM_BUF_SIZE;
     else
@@ -720,7 +743,9 @@ int jpeg_dec_open(drv_jpg_handle handle, drv_jpg_config config)
 
     pst_handle->stream_buffer.size = ALIGN(pst_handle->stream_buffer.size, BS_SIZE_ALIGNMENT);
     pst_handle->stream_buffer.is_cached = 0;
+    pst_handle->stream_buffer.soc_idx = config.soc_idx;
     pst_handle->channel_index = config.s32ChnNum;
+    pst_handle->soc_idx = config.soc_idx;
     pst_handle->out_num           = 1;
     pst_handle->output_info.indexFrameDisplay = -1;
     pst_handle->hor_scale_mode    = config.u.dec.iHorScaleMode;
@@ -738,6 +763,7 @@ int jpeg_dec_open(drv_jpg_handle handle, drv_jpg_config config)
         pst_handle->stream_buffer.virt_addr = (unsigned long)phys_to_virt(config.u.dec.external_bs_addr);
         pst_handle->stream_buffer.base = 0;   // it will not free in dec_close.
         pst_handle->stream_buffer.is_cached = 1;  // external memory must be invalidate/flush
+        pst_handle->stream_buffer.soc_idx = config.soc_idx;
         jdi_insert_external_memory(&pst_handle->stream_buffer);
     } else {
         if (jdi_allocate_dma_memory(&pst_handle->stream_buffer) < 0) {
@@ -994,11 +1020,14 @@ static int _process_stream_buffer_full(drv_jpg_handle handle)
     PhysicalAddress rd_ptr;
     PhysicalAddress wr_ptr;
     int stream_size;
+#ifndef MEDIA_V3
     int ex_addr;
+#endif
 
     //allocate new ion
     stream_buffer.size = pst_handle->stream_buffer_ex.stream_len + pst_handle->stream_buffer.size * 2;
     stream_buffer.is_cached = 0;
+    stream_buffer.soc_idx = pst_handle->soc_idx;
     if (jdi_allocate_dma_memory(&stream_buffer) < 0) {
         JLOG(ERR, "sopProcessBsFull fail to allocate bitstream buffer\n" );
         return JPG_RET_FAILURE;
@@ -1008,12 +1037,12 @@ static int _process_stream_buffer_full(drv_jpg_handle handle)
 
     if(pst_handle->stream_buffer_ex.stream_len) {
 #ifdef PLATFORM_SOC
-        jdi_read_memory(pst_handle->stream_buffer_ex.buffer.phys_addr,
+        jdi_read_memory_soc(pst_handle->soc_idx, pst_handle->stream_buffer_ex.buffer.phys_addr,
                         (unsigned char *)stream_buffer.virt_addr,
                         pst_handle->stream_buffer_ex.stream_len,
                         pst_handle->open_param.streamEndian);
 #else
-        pcie_memcpy_c2c(stream_buffer.phys_addr,
+        pcie_memcpy_c2c(pst_handle->soc_idx, stream_buffer.phys_addr,
                         pst_handle->stream_buffer_ex.buffer.phys_addr,
                         pst_handle->stream_buffer_ex.stream_len);
 #endif
@@ -1026,12 +1055,12 @@ static int _process_stream_buffer_full(drv_jpg_handle handle)
 #endif
 
 #ifdef PLATFORM_SOC
-    jdi_read_memory(rd_ptr,
+    jdi_read_memory_soc(pst_handle->soc_idx, rd_ptr,
                     (unsigned char *)(stream_buffer.virt_addr + pst_handle->stream_buffer_ex.stream_len),
                     stream_size,
                     pst_handle->open_param.streamEndian);
 #else
-    pcie_memcpy_c2c(stream_buffer.phys_addr + pst_handle->stream_buffer_ex.stream_len, rd_ptr, stream_size);
+    pcie_memcpy_c2c(pst_handle->soc_idx, stream_buffer.phys_addr + pst_handle->stream_buffer_ex.stream_len, rd_ptr, stream_size);
 #endif
     pst_handle->stream_buffer_ex.stream_len += stream_size;
     memcpy(&pst_handle->stream_buffer_ex.buffer, &stream_buffer, sizeof(jpu_buffer_t));
@@ -1085,7 +1114,6 @@ int jpeg_enc_send_frame(drv_jpg_handle handle, DRVFRAMEBUF *data, int timeout)
     int enc_timeout;
 #ifndef MEDIA_V3
     int luma_size, chroma_size;
-    struct cdma_1d_param param1d;
 #endif
 
     if (NULL == handle) {
@@ -1094,6 +1122,7 @@ int jpeg_enc_send_frame(drv_jpg_handle handle, DRVFRAMEBUF *data, int timeout)
     }
 
     pst_handle = (JPEG_ENC_HANDLE *)handle;
+    jdi_set_current_soc_idx(pst_handle->soc_idx);
 
     enc_timeout = (timeout > 0) ? timeout : JPU_INTERRUPT_TIMEOUT_MS;
 
@@ -1128,7 +1157,7 @@ int jpeg_enc_send_frame(drv_jpg_handle handle, DRVFRAMEBUF *data, int timeout)
 #endif
             JPU_EncGiveCommand(pst_handle->handle, ENC_JPG_GET_HEADER, &pst_handle->header_param);
 #ifndef PLATFORM_SOC
-            jdi_write_memory(pst_handle->header_buffer.phys_addr, pst_handle->header_param.pParaSet, pst_handle->header_param.size, pst_handle->open_param.streamEndian);
+            jdi_write_memory_soc(pst_handle->soc_idx, pst_handle->header_buffer.phys_addr, pst_handle->header_param.pParaSet, pst_handle->header_param.size, pst_handle->open_param.streamEndian);
             vfree(pst_handle->header_param.pParaSet);
 #endif
             JLOG(INFO, "JPU_EncGiveCommand[ENC_JPG_GET_HEADER] header size=%d\n", pst_handle->header_param.size);
@@ -1160,15 +1189,10 @@ int jpeg_enc_send_frame(drv_jpg_handle handle, DRVFRAMEBUF *data, int timeout)
             return JPG_RET_FAILURE;
         }
 
-        param1d.data_type = CDMA_DATA_TYPE_8BIT;
-        param1d.src_addr = data->vbY.phys_addr;
-        param1d.dst_addr = pst_handle->cross4g_Y_buffer.phys_addr;
-        param1d.len = luma_size;
-
-        cdma_copy1d(&param1d);
+        platform_memcpy_1d(pst_handle->soc_idx, pst_handle->cross4g_Y_buffer.phys_addr, data->vbY.phys_addr, luma_size);
         source_buffer.bufY = pst_handle->cross4g_Y_buffer.phys_addr;
 
-        if(data->format != FORMAT_400) {
+        if(data->format != DRV_FORMAT_400) {
             /* copy chorma buffer */
             pst_handle->cross4g_Cb_buffer.size = chroma_size;
             pst_handle->cross4g_Cb_buffer.is_cached = 0;
@@ -1177,12 +1201,7 @@ int jpeg_enc_send_frame(drv_jpg_handle handle, DRVFRAMEBUF *data, int timeout)
                 return JPG_RET_FAILURE;
             }
 
-            param1d.data_type = CDMA_DATA_TYPE_8BIT;
-            param1d.src_addr = data->vbCb.phys_addr;
-            param1d.dst_addr = pst_handle->cross4g_Cb_buffer.phys_addr;
-            param1d.len = chroma_size;
-
-            cdma_copy1d(&param1d);
+            platform_memcpy_1d(pst_handle->soc_idx, pst_handle->cross4g_Cb_buffer.phys_addr, data->vbCb.phys_addr, chroma_size);
             source_buffer.bufCb = pst_handle->cross4g_Cb_buffer.phys_addr;
 
             if(data->chromaInterleave == DRV_CBCR_SEPARATED) {
@@ -1193,12 +1212,7 @@ int jpeg_enc_send_frame(drv_jpg_handle handle, DRVFRAMEBUF *data, int timeout)
                     return JPG_RET_FAILURE;
                 }
 
-                param1d.data_type = CDMA_DATA_TYPE_8BIT;
-                param1d.src_addr = data->vbCr.phys_addr;
-                param1d.dst_addr = pst_handle->cross4g_Cr_buffer.phys_addr;
-                param1d.len = chroma_size;
-
-                cdma_copy1d(&param1d);
+                platform_memcpy_1d(pst_handle->soc_idx, pst_handle->cross4g_Cr_buffer.phys_addr, data->vbCr.phys_addr, chroma_size);
                 source_buffer.bufCr = pst_handle->cross4g_Cr_buffer.phys_addr;
             }
             else
@@ -1220,7 +1234,7 @@ int jpeg_enc_send_frame(drv_jpg_handle handle, DRVFRAMEBUF *data, int timeout)
     source_buffer.format = (FrameFormat)data->format;
     enc_param.sourceFrame = &source_buffer;
 
-    pst_handle->handle->coreIndex = pst_handle->core_idx = JPU_RequestCore(JPU_INTERRUPT_TIMEOUT_MS);
+    pst_handle->handle->coreIndex = pst_handle->core_idx = JPU_RequestCore(pst_handle->soc_idx, JPU_INTERRUPT_TIMEOUT_MS);
     if (pst_handle->core_idx < 0)
         return JPG_RET_FAILURE;
 
@@ -1286,12 +1300,12 @@ int jpeg_enc_send_frame(drv_jpg_handle handle, DRVFRAMEBUF *data, int timeout)
 
     if(pst_handle->stream_buffer_ex.stream_len) {
 #ifdef PLATFORM_SOC
-        jdi_read_memory(pst_handle->stream_buffer.phys_addr,
+        jdi_read_memory_soc(pst_handle->soc_idx, pst_handle->stream_buffer.phys_addr,
                     (unsigned char *)(pst_handle->stream_buffer_ex.buffer.virt_addr + pst_handle->stream_buffer_ex.stream_len),
                     pst_handle->output_info.bitstreamSize,
                     pst_handle->open_param.streamEndian);
 #else
-        pcie_memcpy_c2c(pst_handle->stream_buffer_ex.buffer.phys_addr + pst_handle->stream_buffer_ex.stream_len,
+        pcie_memcpy_c2c(pst_handle->soc_idx, pst_handle->stream_buffer_ex.buffer.phys_addr + pst_handle->stream_buffer_ex.stream_len,
                         pst_handle->stream_buffer.phys_addr, pst_handle->output_info.bitstreamSize);
 #endif
         pst_handle->stream_buffer_ex.stream_len += pst_handle->output_info.bitstreamSize;
@@ -1424,7 +1438,7 @@ static int _jpeg_alloc_frame(JPEG_DEC_HANDLE *pst_handle)
         if (pst_handle->open_param.chromaInterleave == CBCR_SEPARATED)
             pst_handle->frame_buffer.bufCr = pst_handle->frame_buffer.bufCb + chroma_size;
 
-        blk = vb_create_block(pst_handle->external_fb.phys_addr, NULL, VB_EXTERNAL_POOLID, 1);
+        blk = platform_vb_create_block(pst_handle->soc_idx, pst_handle->external_fb.phys_addr, NULL, VB_EXTERNAL_POOLID, 1);
         if (blk == VB_INVALID_HANDLE)
             return JPG_RET_FAILURE;
 
@@ -1436,7 +1450,7 @@ static int _jpeg_alloc_frame(JPEG_DEC_HANDLE *pst_handle)
         if (fb_pool == VB_INVALID_POOLID)
             fb_pool = VB_STATIC_POOLID;
 
-        blk = vb_get_block_with_id(fb_pool, frame_size, ID_VDEC);
+        blk = platform_vb_get_block_with_id(pst_handle->soc_idx, fb_pool, frame_size, ID_VDEC);
         if (blk == VB_INVALID_HANDLE)
             return JPG_RET_FAILURE;
 
@@ -1560,6 +1574,7 @@ int jpeg_dec_send_stream(drv_jpg_handle handle, void *data, int length, int time
     }
 
     pst_handle = (JPEG_DEC_HANDLE *)handle;
+    jdi_set_current_soc_idx(pst_handle->soc_idx);
 
     dec_timeout = (timeout > 0) ? timeout : JPU_INTERRUPT_TIMEOUT_MS;
 
@@ -1571,7 +1586,7 @@ int jpeg_dec_send_stream(drv_jpg_handle handle, void *data, int length, int time
 
     update_bind_mode(pst_handle);
 
-    pst_handle->handle->coreIndex = pst_handle->core_idx = JPU_RequestCore(JPU_INTERRUPT_TIMEOUT_MS);
+    pst_handle->handle->coreIndex = pst_handle->core_idx = JPU_RequestCore(pst_handle->soc_idx, JPU_INTERRUPT_TIMEOUT_MS);
     if (pst_handle->core_idx < 0)
         return JPG_RET_FAILURE;
 
@@ -1582,7 +1597,7 @@ int jpeg_dec_send_stream(drv_jpg_handle handle, void *data, int length, int time
         return ret;
     }
 
-    ret = jdi_write_memory(pst_handle->stream_buffer.phys_addr, data, length, pst_handle->open_param.streamEndian);
+    ret = jdi_write_memory_soc(pst_handle->soc_idx, pst_handle->stream_buffer.phys_addr, data, length, pst_handle->open_param.streamEndian);
     if (ret != length) {
         JLOG(ERR, "jdi_write_memory failed [%d < %d]\n", ret, length);
         JPU_ReleaseCore(pst_handle->core_idx);

@@ -8,12 +8,12 @@ $(CVIARCH_L)_base-objs = base.o \
 				callback.o \
 				ion.o \
 				vb.o \
-				vbq.o \
-				proc/log_proc.o \
-				proc/sys_proc.o \
-				proc/vb_proc.o
+				vbq.o
 
-
+# proc is SoC-only; PCIe builds base via libsophon BASE_OBJ (excludes proc).
+ifndef PLATFORM_PCIE
+$(CVIARCH_L)_base-objs += proc/log_proc.o proc/sys_proc.o proc/vb_proc.o
+endif
 
 obj-m += $(CVIARCH_L)_base.o
 

@@ -77,6 +77,7 @@ MODULE_PARM_DESC(ldc_dump_reg, "ldc need dump reg");
 
 #ifdef CV84X6
 uintptr_t vo_sys_base;
+void vo_sys_reg_write_mask(uintptr_t addr, u32 mask, u32 data);
 
 static void _reg_write_mask(uintptr_t addr, u32 mask, u32 data)
 {

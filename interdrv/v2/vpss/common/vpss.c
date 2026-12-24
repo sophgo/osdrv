@@ -3,13 +3,10 @@
 #include <linux/semaphore.h>
 #include <linux/kthread.h>
 #include <uapi/linux/sched/types.h>
-#include <linux/platform_device.h>
-#include <linux/clk.h>
 #include <linux/timer.h>
+#include <linux/version.h>
 #include <linux/delay.h>
 #include <linux/workqueue.h>
-#include <linux/version.h>
-#include <uapi/linux/sched/types.h>
 #include <asm/div64.h>
 
 #include <base_ctx.h>
@@ -19,19 +16,14 @@
 
 #include "base_common.h"
 #include "ion.h"
-#include "sys.h"
 #include "bind.h"
 #include <vb.h>
 #include "vbq.h"
 #include <base_cb.h>
-#include <vpss_cb.h>
 #include <ldc_cb.h>
 #include <vcodec_cb.h>
-#include "vi_sys.h"
 #include "vpss.h"
-#include "vpss_common.h"
 #include "vpss_hal.h"
-#include "vpss_rgn_ctrl.h"
 
 /*******************************************************
  *  MACRO definition
@@ -54,7 +46,8 @@ struct vpss_stitch_data {
 	wait_queue_head_t wait;
 	unsigned char flag;
 };
-#ifndef MEDIA_V3
+
+#if !defined(PLATFORM_PCIE) && !defined(MEDIA_V3)
 struct vpss_jobs_ctx {
 	struct vb_jobs_t ins;
 	struct vb_jobs_t outs[VPSS_MAX_CHN_NUM];
@@ -109,6 +102,8 @@ static proc_amp_ctrl_s g_procamp_ctrls[PROC_AMP_MAX] = {
 static vi_vpss_mode_s g_vi_vpss_mode;
 static vpss_mod_param_s g_vpss_mod_param;
 #endif
+
+#if !defined(PLATFORM_PCIE)
 //timer callback
 static vpss_timer_cb g_core_cb;
 static void *g_core_data;
@@ -120,8 +115,24 @@ static atomic_t g_timer_added = ATOMIC_INIT(0);
 
 //global lock
 static struct mutex g_vpss_lock;
-static struct semaphore g_vpss_core_sem;
-#ifndef MEDIA_V3
+#endif
+
+static void vpss_wkup_frame_done_handle(void *pdata)
+{
+	struct vpss_job *job = container_of(pdata, struct vpss_job, data);
+#if !defined(MEDIA_V3) && !defined(PLATFORM_PCIE)
+	if(!job->cfg.grp_cfg.bm_scene)
+		queue_work(g_vpss_workqueue, &job->job_work);
+	else
+#endif
+	{
+		struct vpss_stitch_data *data = (struct vpss_stitch_data *)job->data;
+		data->flag = 1;
+		wake_up(&data->wait);
+	}
+}
+
+#if !defined(MEDIA_V3) && !defined(PLATFORM_PCIE)
 static inline signed int check_vpss_grp_created(vpss_grp grp)
 {
 	if (!g_vpss_ctx[grp] || !g_vpss_ctx[grp]->is_created) {
@@ -167,22 +178,7 @@ static void vpss_notify_wkup_evt(void)
 	spin_unlock(&g_vpss_hdl_ctx.hdl_lock);
 	wake_up_interruptible(&g_vpss_hdl_ctx.wait);
 }
-#endif
-static void vpss_wkup_frame_done_handle(void *pdata)
-{
-	struct vpss_job *job = container_of(pdata, struct vpss_job, data);
-#ifndef MEDIA_V3
-	if(!job->cfg.grp_cfg.bm_scene)
-		queue_work(g_vpss_workqueue, &job->job_work);
-	else
-#endif
-	{
-		struct vpss_stitch_data *data = (struct vpss_stitch_data *)job->data;
-		data->flag = 1;
-		wake_up(&data->wait);
-	}
-}
-#ifndef MEDIA_V3
+
 struct vpss_ctx **vpss_get_ctx(void)
 {
 	return g_vpss_ctx;
@@ -242,12 +238,6 @@ static rect_s aspect_ratio_resize(size_s in, size_s out)
 	unsigned int scale = in.height * in.width;
 	unsigned int ratio_int = MIN2(out.width * in.height, out.height * in.width);
 	unsigned long long height, width;
-
-	//float ratio = MIN2((float)out.width / in.width, (float)out.height / in.height);
-	//rect.height = (float)in.height * ratio + 0.5;
-	//rect.width = (float)in.width * ratio + 0.5;
-	//rect.x = (out.width - rect.width) >> 1;
-	//rect.y = (out.height - rect.height) >> 1;
 
 	height = (unsigned long long)in.height * ratio_int + scale/2;
 	do_div(height, scale);
@@ -734,36 +724,24 @@ static void _vpss_over_crop_resize
 				, resize_rect->width, resize_rect->height);
 
 	if (crop_rect.x < 0) {
-		//ratio = (float)ABS(crop_rect.x) / crop_rect.width;
-		//resize_rect->x += (signed int)(resize_rect->width * ratio + 0.5);
-		//resize_rect->width -= (unsigned int)(resize_rect->width * ratio + 0.5);
 		ratio = ABS(crop_rect.x) * crop_rect.height;
 		resize_rect->x += (signed int)(resize_rect->width * ratio + scale / 2) / scale;
 		resize_rect->width -= (unsigned int)(resize_rect->width * ratio + scale / 2) / scale;
 	}
 
 	if (crop_rect.x + crop_rect.width > grp_hw_cfg->crop.width) {
-		//ratio = (float)(crop_rect.x + crop_rect.width - grp_hw_cfg->rect_crop.width)
-		//	/ (crop_rect.width);
-		//resize_rect->width -= (unsigned int)(resize_rect->width * ratio + 0.5);
 		ratio = (crop_rect.x + crop_rect.width - grp_hw_cfg->crop.width)
 			* (crop_rect.height);
 		resize_rect->width -= (unsigned int)(resize_rect->width * ratio + scale / 2) / scale;
 	}
 
 	if (crop_rect.y < 0) {
-		//ratio = (float)ABS(crop_rect.y) / crop_rect.height;
-		//resize_rect->y += (signed int)(resize_rect->height * ratio + 0.5);
-		//resize_rect->height -= (unsigned int)(resize_rect->height * ratio + 0.5);
 		ratio = ABS(crop_rect.y) * crop_rect.width;
 		resize_rect->y += (signed int)(resize_rect->height * ratio + scale / 2) / scale;
 		resize_rect->height -= (unsigned int)(resize_rect->height * ratio + scale / 2) / scale;
 	}
 
 	if (crop_rect.y + crop_rect.height > grp_hw_cfg->crop.height) {
-		//ratio = (float)(crop_rect.y + crop_rect.height - grp_hw_cfg->rect_crop.height)
-		//	/ (crop_rect.height);
-		//resize_rect->height -= (unsigned int)(resize_rect->height * ratio + 0.5);
 		ratio = (crop_rect.y + crop_rect.height - grp_hw_cfg->crop.height)
 			* (crop_rect.width);
 		resize_rect->height -= (unsigned int)(resize_rect->height * ratio + scale / 2) / scale;
@@ -797,7 +775,6 @@ static void _vpss_chn_hw_cfg_update(vpss_chn chn_id, struct vpss_ctx *ctx)
 	hw_chn_cfg->bytesperline[1] = vb_cal_config.c_stride;
 
 	if (chn_cfg->crop_info.enable) {
-		//FLOAT h_ratio = 1.0f, v_ratio = 1.0f;
 		unsigned int scale = ctx->grp_attr.w * ctx->grp_attr.h;
 		unsigned int h_ratio = scale, v_ratio = scale;
 		unsigned long long left, right, height, width;
@@ -805,8 +782,6 @@ static void _vpss_chn_hw_cfg_update(vpss_chn chn_id, struct vpss_ctx *ctx)
 		if (!online_from_isp) {
 			// use ratio-coordinate if dis enabled.
 			if (_is_frame_crop_valid(ctx)) {
-				//h_ratio = (FLOAT)grp_hw_cfg->rect_crop.width / ctx->grp_attr.w;
-				//v_ratio = (FLOAT)grp_hw_cfg->rect_crop.height / ctx->grp_attr.h;
 				h_ratio = grp_hw_cfg->crop.width * ctx->grp_attr.h;
 				v_ratio = grp_hw_cfg->crop.height * ctx->grp_attr.w;
 			}
@@ -821,10 +796,6 @@ static void _vpss_chn_hw_cfg_update(vpss_chn chn_id, struct vpss_ctx *ctx)
 			if (ret == 0)
 				chn_crop = _vpss_get_union_crop(dpcm_wr_crop, chn_crop);
 		}
-		//hw_chn_cfg->rect_crop.left = chn_crop.x = chn_crop.x * h_ratio;
-		//hw_chn_cfg->rect_crop.top = chn_crop.y = chn_crop.y * v_ratio;
-		//hw_chn_cfg->rect_crop.width = chn_crop.width = chn_crop.width * h_ratio;
-		//hw_chn_cfg->rect_crop.height = chn_crop.height = chn_crop.height * v_ratio;
 		left = chn_crop.x * (s64)h_ratio;
 		do_div(left, scale);
 		hw_chn_cfg->crop.left = chn_crop.x = left;
@@ -922,7 +893,6 @@ static void _vpss_chn_hw_cfg_update(vpss_chn chn_id, struct vpss_ctx *ctx)
 			hw_chn_cfg->dst_rect.left = rect.x;
 			hw_chn_cfg->dst_rect.top = rect.y;
 		}
-
 
 		if (IS_FMT_YUV420(chn_cfg->chn_attr.pixel_format)
 			|| IS_FMT_YUV422(chn_cfg->chn_attr.pixel_format)) {
@@ -1121,7 +1091,6 @@ static void _vpss_grp_hw_cfg_update(struct vpss_ctx *ctx)
 {
 	vpss_grp grp_id = ctx->vpss_grp;
 	vb_cal_config_s vb_cal_config;
-	//struct sclr_csc_matrix *mtrx;
 	struct vpss_hal_grp_cfg *grp_hw_cfg = &ctx->hw_cfg.grp_cfg;
 
 	common_getpicbufferconfig(ctx->grp_attr.w, ctx->grp_attr.h,
@@ -1272,7 +1241,6 @@ static signed int commit_hw_settings(struct vpss_ctx *ctx)
 			}
 		}
 
-
 		hw_chn_cfg->rgn_coverex_cfg = chn_cfg->rgn_coverex_cfg;
 		hw_chn_cfg->rgn_mosaic_cfg = chn_cfg->rgn_mosaic_cfg;
 
@@ -1297,38 +1265,7 @@ static signed int commit_hw_settings(struct vpss_ctx *ctx)
 
 	return 0;
 }
-#endif
-static void _update_vpss_chn_real_frame_rate(struct timer_list *timer)
-{
-#ifndef MEDIA_V3
-	int i, j;
-	unsigned long long duration, cur_time_us;
-	struct timespec64 cur_time;
 
-	UNUSED(timer);
-	ktime_get_ts64(&cur_time);
-	cur_time_us = (unsigned long long)cur_time.tv_sec * USEC_PER_SEC + cur_time.tv_nsec / NSEC_PER_USEC;
-	for (i = 0; i < VPSS_MAX_GRP_NUM; ++i) {
-		if (g_vpss_ctx[i] && g_vpss_ctx[i]->is_created) {
-			for (j = 0; j < VPSS_MAX_CHN_NUM; ++j) {
-				if (g_vpss_ctx[i]->chn_cfgs[j].is_enabled) {
-					duration = cur_time_us - g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.prev_time;
-					if (duration >= 1000000) {
-						g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.real_frame_rate
-							= g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.frame_num;
-						g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.frame_num = 0;
-						g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.prev_time = cur_time_us;
-					}
-				}
-			}
-		}
-	}
-#endif
-	g_core_cb(g_core_data);
-
-	mod_timer(&timer_proc, jiffies + msecs_to_jiffies(1000));
-}
-#ifndef MEDIA_V3
 /* _vpss_chl_frame_rate_ctrl: dynamically disabled chn per frame-rate-ctrl
  *
  * @param proc_ctx: the frame statics for reference
@@ -1674,13 +1611,6 @@ static void vpss_handle_online_frame_done(struct vpss_job *job)
 			TRACE_VPSS(DBG_ERR, "Mod(%d) can't get vb-blk.\n", chn.mod_id);
 			continue;
 		}
-		//if (vi_ctx.bypass_frm[working_grp] >= vpssPrcCtx[working_grp].chn_cfgs[chn_id].send_ok) {
-		//	TRACE_VPSS(DBG_DEBUG, "grp(%d) chn(%d) drop frame for vi-bypass(%d).\n",
-		//		       working_grp, chn_id, vi_ctx.bypass_frm[working_grp]);
-		//	vb_release_block(blk);
-		//	_update_vpss_chn_proc(working_grp, chn_id);
-		//	continue;
-		//}
 
 		// update pts & frm_num info to vb
 		pts = timespec64_to_ns(&job->online_param.ts);
@@ -1705,7 +1635,6 @@ static void vpss_handle_online_frame_done(struct vpss_job *job)
 	vpss_online_full_job(working_grp, job);
 	vpss_hal_push_online_job(job);
 }
-
 
 static void vpss_handle_offline_frame_done(struct vpss_job *job)
 {
@@ -1902,7 +1831,6 @@ static int vpss_event_handler(void *arg)
 			continue;
 		}
 
-		//TRACE_VPSS(DBG_DEBUG, "vpss thread, events:%d\n", ctx->events);
 		spin_lock(&g_vpss_hdl_ctx.hdl_lock);
 		ctx->events &= ~CTX_EVENT_WKUP;
 		spin_unlock(&g_vpss_hdl_ctx.hdl_lock);
@@ -1939,7 +1867,6 @@ static int vpss_event_handler(void *arg)
 
 	return 0;
 }
-
 
 static void _vpss_grp_raram_init(vpss_grp grp_id)
 {
@@ -2022,10 +1949,6 @@ static signed int _vpss_update_ldc_mesh(vpss_grp grp_id, vpss_chn chn_id,
 	mutex_lock(&ctx->lock);
 	ctx->chn_cfgs[chn_id].ldc_attr = *ldc_attr;
 	mutex_unlock(&ctx->lock);
-	//mutex_unlock(&pmesh->lock);
-
-	//if (paddr_old)
-	//	SYS_IonFree(paddr_old, vaddr_old);
 
 	TRACE_VPSS(DBG_DEBUG, "Grp(%d) Chn(%d) mesh base(0x%llx)\n"
 		      , grp_id, chn_id, (unsigned long long)paddr);
@@ -2058,10 +1981,6 @@ static signed int _vpss_update_fisheye_mesh(vpss_grp grp_id, vpss_chn chn_id,
 	ctx->chn_cfgs[chn_id].fisheye_attr = *fish_eye_attr;
 	ctx->chn_cfgs[chn_id].rotation = rotation;
 	mutex_unlock(&ctx->lock);
-	//mutex_unlock(&pmesh->lock);
-
-	//if (paddr_old)
-	//	SYS_IonFree(paddr_old, vaddr_old);
 
 	TRACE_VPSS(DBG_DEBUG, "Grp(%d) Chn(%d) mesh base(0x%llx)\n"
 		      , grp_id, chn_id, (unsigned long long)paddr);
@@ -4244,6 +4163,7 @@ EXIT:
 	return ret;
 }
 #endif
+
 static signed int video_frame_dmabuf_fd_to_paddr(video_frame_s *video_frame){
 	int dmabuf_fd = video_frame->phyaddr[0];
 	int height = video_frame->height;
@@ -4265,13 +4185,14 @@ static signed int video_frame_dmabuf_fd_to_paddr(video_frame_s *video_frame){
 	return 0;
 }
 
-signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
+signed int vpss_bm_send_frame(struct vpss_device *dev, bm_vpss_cfg *vpss_cfg){
 	signed int ret = 0, i = 0, j = 0;
 	struct vpss_job *job = kzalloc(sizeof(struct vpss_job), GFP_ATOMIC);
 	struct vpss_hal_grp_cfg *grp_hw_cfg = &job->cfg.grp_cfg;
 	struct vpss_hal_chn_cfg *chn_hw_cfg = &job->cfg.chn_cfg[0];
 	struct vpss_stitch_data data;
 
+	job->dev = dev;
 	init_waitqueue_head(&data.wait);
 	data.flag = 0;
 
@@ -4467,7 +4388,7 @@ signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
 		break;
 	}
 
-	down(&g_vpss_core_sem);
+	down(&dev->g_vpss_core_sem);
 
 	if (vpss_hal_direct_schedule(job))
 		vpss_hal_push_job(job);
@@ -4485,7 +4406,7 @@ signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
 		for (i = 0; i < VPSS_MAX; i++) {
 			if (!(job->vpss_dev_mask & BIT(i)))
 				continue;
-			vpss_hal_down_reg(i);
+			vpss_hal_down_reg(dev, i);
 		}
 		vpss_hal_remove_job(job);
 	}
@@ -4495,14 +4416,78 @@ signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg){
 		(grp_hw_cfg->pixelformat == PIXEL_FORMAT_NV12 ||
 		 grp_hw_cfg->pixelformat == PIXEL_FORMAT_NV21) &&
 		(chn_hw_cfg->flip == SC_FLIP_HFLIP || chn_hw_cfg->flip == SC_FLIP_HVFLIP))
-		vpss_hal_reset(BIT(job->dev_idx_start), job->is_online);
+		vpss_hal_reset(dev, BIT(job->dev_idx_start), job->is_online);
 #endif
 
-	up(&g_vpss_core_sem);
+	up(&dev->g_vpss_core_sem);
 	kfree(job);
 
 	return ret;
 }
+
+#ifndef PLATFORM_PCIE
+void vpss_init(void)
+{
+#ifndef MEDIA_V3
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0))
+	int ret;
+	struct sched_param tsk = {
+		.sched_priority = MAX_RT_PRIO - 4,
+	};
+#else
+	const struct sched_attr tsk = {
+		.sched_policy = SCHED_RR,
+		.sched_priority = MAX_RT_PRIO - 4,
+	};
+#endif
+	base_register_recv_cb(ID_VPSS, vpss_grp_qbuf);
+	init_waitqueue_head(&g_vpss_hdl_ctx.wait);
+	spin_lock_init(&g_vpss_hdl_ctx.hdl_lock);
+	atomic_set(&g_vpss_hdl_ctx.active_cnt, 0);
+	g_vpss_hdl_ctx.events = 0;
+
+	g_vpss_hdl_ctx.thread = kthread_run(vpss_event_handler, &g_vpss_hdl_ctx,
+		"task_vpss_hdl");
+	if (IS_ERR(g_vpss_hdl_ctx.thread)) {
+		TRACE_VPSS(DBG_ERR, "failed to create vpss kthread\n");
+	}
+
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0))
+	ret = sched_setscheduler_nocheck(g_vpss_hdl_ctx.thread, SCHED_RR, &tsk);
+	if (ret)
+		TRACE_VPSS(DBG_WARN, "vpss thread priority update failed: %d\n", ret);
+#else
+	sched_setattr_nocheck(g_vpss_hdl_ctx.thread, &tsk);
+#endif
+	g_vpss_workqueue = alloc_workqueue("vpss_workqueue", WQ_HIGHPRI | WQ_UNBOUND |
+						__WQ_LEGACY | WQ_MEM_RECLAIM, 8);
+	if (!g_vpss_workqueue)
+		TRACE_VPSS(DBG_ERR, "vpss create_workqueue failed.\n");
+#endif
+	mutex_init(&g_vpss_lock);
+}
+
+void vpss_deinit(void)
+{
+#ifndef MEDIA_V3
+	int ret;
+
+	if (!g_vpss_hdl_ctx.thread) {
+		TRACE_VPSS(DBG_ERR, "vpss thread not initialized yet\n");
+		return;
+	}
+	base_unregister_recv_cb(ID_VPSS);
+
+	ret = kthread_stop(g_vpss_hdl_ctx.thread);
+	if (ret)
+		TRACE_VPSS(DBG_ERR, "fail to stop vpss thread, err=%d\n", ret);
+
+	g_vpss_hdl_ctx.thread = NULL;
+	destroy_workqueue(g_vpss_workqueue);
+#endif
+	mutex_destroy(&g_vpss_lock);
+}
+
 #ifndef MEDIA_V3
 signed int vpss_set_vivpss_mode(const vi_vpss_mode_s *mode)
 {
@@ -4531,7 +4516,27 @@ void vpss_get_mlv_info(unsigned char snr_num, struct mlv_i_s *p_m_lv_i)
 	p_m_lv_i->mlv_i_level = g_mlv_i[snr_num].mlv_i_level;
 	memcpy(p_m_lv_i->mlv_i_table, g_mlv_i[snr_num].mlv_i_table, sizeof(g_mlv_i[snr_num].mlv_i_table));
 }
+
+void vpss_release_grp(void)
+{
+	vpss_grp grp;
+	vpss_chn chn;
+
+	for (grp = 0; grp < VPSS_MAX_GRP_NUM; grp++) {
+		if (g_vpss_ctx[grp] && g_vpss_ctx[grp]->is_created) {
+			for (chn = 0; chn < VPSS_MAX_CHN_NUM; chn++) {
+				if (g_vpss_ctx[grp]->chn_cfgs[chn].is_enabled) {
+					vpss_disable_chn(grp, chn);
+				}
+			}
+
+			vpss_stop_grp(grp);
+			vpss_destroy_grp(grp);
+		}
+	}
+}
 #endif
+
 void vpss_mode_init(void)
 {
 #ifndef MEDIA_V3
@@ -4548,10 +4553,6 @@ void vpss_mode_init(void)
 		g_vpss_grp_used[i] = false;
 	}
 #endif
-	//init_timer(&timer_proc);
-	//timer_proc.function = _update_vpss_chn_real_frame_rate;
-	//timer_proc.expires = jiffies + msecs_to_jiffies(1000);
-	//timer_proc.data = 0;
 	if (atomic_cmpxchg(&g_timer_added,0, 1) == 0)
 		add_timer(&timer_proc);
 	mod_timer(&timer_proc, jiffies + msecs_to_jiffies(1000));
@@ -4572,95 +4573,6 @@ void register_timer_fun(vpss_timer_cb cb, void *data)
 	g_core_data = data;
 }
 
-void vpss_init(void)
-{
-#ifndef MEDIA_V3
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0))
-	int ret;
-	struct sched_param tsk = {
-		.sched_priority = MAX_USER_RT_PRIO - 4,
-	};
-#else
-	const struct sched_attr tsk = {
-		.sched_policy = SCHED_RR,
-		.sched_priority = MAX_RT_PRIO - 4,
-	};
-#endif
-
-	base_register_recv_cb(ID_VPSS, vpss_grp_qbuf);
-#endif
-	mutex_init(&g_vpss_lock);
-#ifndef MEDIA_V3
-	init_waitqueue_head(&g_vpss_hdl_ctx.wait);
-	spin_lock_init(&g_vpss_hdl_ctx.hdl_lock);
-	atomic_set(&g_vpss_hdl_ctx.active_cnt, 0);
-	g_vpss_hdl_ctx.events = 0;
-
-	// Same as sched_set_fifo in linux 5.x
-	g_vpss_hdl_ctx.thread = kthread_run(vpss_event_handler, &g_vpss_hdl_ctx,
-		"task_vpss_hdl");
-	if (IS_ERR(g_vpss_hdl_ctx.thread)) {
-		TRACE_VPSS(DBG_ERR, "failed to create vpss kthread\n");
-	}
-
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0))
-	ret = sched_setscheduler(g_vpss_hdl_ctx.thread, SCHED_FIFO, &tsk);
-	if (ret)
-		TRACE_VPSS(DBG_WARN, "vpss thread priority update failed: %d\n", ret);
-#else
-	sched_setattr_nocheck(g_vpss_hdl_ctx.thread, &tsk);
-#endif
-
-	g_vpss_workqueue = alloc_workqueue("vpss_workqueue", WQ_HIGHPRI | WQ_UNBOUND |
-						__WQ_LEGACY | WQ_MEM_RECLAIM, 8);
-	//g_vpss_workqueue = create_workqueue("vpss_workqueue");
-	// g_vpss_workqueue = create_singlethread_workqueue("vpss_workqueue");
-	if (!g_vpss_workqueue)
-		TRACE_VPSS(DBG_ERR, "vpss create_workqueue failed.\n");
-#endif
-	sema_init(&g_vpss_core_sem, VPSS_WORK_MAX);
-}
-
-void vpss_deinit(void)
-{
-#ifndef MEDIA_V3
-	int ret;
-
-	if (!g_vpss_hdl_ctx.thread) {
-		TRACE_VPSS(DBG_ERR, "vpss thread not initialized yet\n");
-		return;
-	}
-	base_unregister_recv_cb(ID_VPSS);
-
-	ret = kthread_stop(g_vpss_hdl_ctx.thread);
-	if (ret)
-		TRACE_VPSS(DBG_ERR, "fail to stop vpss thread, err=%d\n", ret);
-
-	g_vpss_hdl_ctx.thread = NULL;
-	destroy_workqueue(g_vpss_workqueue);
-#endif
-	mutex_destroy(&g_vpss_lock);
-}
-#ifndef MEDIA_V3
-void vpss_release_grp(void)
-{
-	vpss_grp grp;
-	vpss_chn chn;
-
-	for (grp = 0; grp < VPSS_MAX_GRP_NUM; grp++) {
-		if (g_vpss_ctx[grp] && g_vpss_ctx[grp]->is_created) {
-			for (chn = 0; chn < VPSS_MAX_CHN_NUM; chn++) {
-				if (g_vpss_ctx[grp]->chn_cfgs[chn].is_enabled) {
-					vpss_disable_chn(grp, chn);
-				}
-			}
-
-			vpss_stop_grp(grp);
-			vpss_destroy_grp(grp);
-		}
-	}
-}
-#endif
 signed int vpss_suspend_handler(void)
 {
 #ifndef MEDIA_V3
@@ -4710,10 +4622,10 @@ signed int vpss_suspend_handler(void)
 signed int vpss_resume_handler(void)
 {
 #ifndef MEDIA_V3
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0))
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0))
 	int ret;
 	struct sched_param tsk = {
-		.sched_priority = MAX_USER_RT_PRIO - 4,
+		.sched_priority = MAX_RT_PRIO - 4,
 	};
 #else
 	const struct sched_attr tsk = {
@@ -4732,8 +4644,8 @@ signed int vpss_resume_handler(void)
 		TRACE_VPSS(DBG_ERR, "failed to create vpss kthread\n");
 		return -1;
 	}
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0))
-	ret = sched_setscheduler(g_vpss_hdl_ctx.thread, SCHED_FIFO, &tsk);
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0))
+	ret = sched_setscheduler_nocheck(g_vpss_hdl_ctx.thread, SCHED_RR, &tsk);
 	if (ret) {
 		TRACE_VPSS(DBG_WARN, "vpss thread priority update failed: %d\n", ret);
 		return -1;
@@ -4750,3 +4662,35 @@ signed int vpss_resume_handler(void)
 
 	return 0;
 }
+
+static void _update_vpss_chn_real_frame_rate(struct timer_list *timer)
+{
+#ifndef MEDIA_V3
+	int i, j;
+	unsigned long long duration, cur_time_us;
+	struct timespec64 cur_time;
+
+	UNUSED(timer);
+	ktime_get_ts64(&cur_time);
+	cur_time_us = (unsigned long long)cur_time.tv_sec * USEC_PER_SEC + cur_time.tv_nsec / NSEC_PER_USEC;
+	for (i = 0; i < VPSS_MAX_GRP_NUM; ++i) {
+		if (g_vpss_ctx[i] && g_vpss_ctx[i]->is_created) {
+			for (j = 0; j < VPSS_MAX_CHN_NUM; ++j) {
+				if (g_vpss_ctx[i]->chn_cfgs[j].is_enabled) {
+					duration = cur_time_us - g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.prev_time;
+					if (duration >= 1000000) {
+						g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.real_frame_rate
+							= g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.frame_num;
+						g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.frame_num = 0;
+						g_vpss_ctx[i]->chn_cfgs[j].chn_work_status.prev_time = cur_time_us;
+					}
+				}
+			}
+		}
+	}
+#endif
+	g_core_cb(g_core_data);
+
+	mod_timer(&timer_proc, jiffies + msecs_to_jiffies(1000));
+}
+#endif

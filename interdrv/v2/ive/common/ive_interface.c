@@ -1357,6 +1357,8 @@ err_sw_init:
 }
 
 #ifdef MEDIA_V3
+void vo_sys_reg_write_mask(uintptr_t addr, u32 mask, u32 data);
+
 void vo_sys_reg_write_mask(uintptr_t addr, u32 mask, u32 data)
 {
 	_reg_write_mask(vo_sys_base + addr, mask, data);
@@ -1571,3 +1573,4 @@ module_platform_driver(ive_driver);
 MODULE_AUTHOR("Ken Lin<ken.lin@cvitek.com>");
 MODULE_DESCRIPTION("Cvitek SoC IVE driver");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS(DMA_BUF);

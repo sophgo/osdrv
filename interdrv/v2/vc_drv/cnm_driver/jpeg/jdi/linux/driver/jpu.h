@@ -43,6 +43,7 @@ typedef struct jpudrv_buffer_t {
     unsigned long base;                     /* kernel logical address in use kernel */
     unsigned long virt_addr;                /* virtual user space address */
     unsigned int  is_cached;
+    int soc_idx;
 } jpudrv_buffer_t;
 
 typedef struct jpudrv_inst_info_t {
@@ -100,10 +101,10 @@ int jpu_free_memory(jpudrv_buffer_t *arg);
 int jpu_alloc_memory(jpudrv_buffer_t *arg);
 int jpu_invalidate_cache(jpudrv_buffer_t *arg);
 int jpu_flush_cache(jpudrv_buffer_t *arg);
-int jpu_core_init_resources(unsigned int core_num);
+int jpu_core_init_resources(void);
 void jpu_core_cleanup_resources(void);
-int jpu_core_release_resource(int id);
-int jpu_core_request_resource(int timeout);
+int jpu_core_release_resource(int soc_idx, int id);
+int jpu_core_request_resource(int soc_idx, int timeout);
 int jpu_open_device(void);
 int jpu_get_instancepool(jpudrv_buffer_t* arg);
 int jpu_open_instance(jpudrv_inst_info_t *instInfo);

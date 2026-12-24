@@ -170,7 +170,7 @@ extern void vdi_write_top_register(unsigned long core_idx, unsigned int addr, un
 extern unsigned int vdi_read_top_register(unsigned long core_idx, unsigned int addr);
 extern void vdi_write_mmu_entry(unsigned long core_idx, unsigned int addr, unsigned int data);
 extern unsigned int vdi_read_mmu_entry(unsigned long core_idx, unsigned int addr);
-extern void vdi_bwc_showinfo(unsigned long core_idx);
+
 #endif
 extern void vdi_fio_write_register(unsigned long core_idx, unsigned int addr, unsigned int data);
 extern unsigned int vdi_fio_read_register(unsigned long core_idx, unsigned int addr);

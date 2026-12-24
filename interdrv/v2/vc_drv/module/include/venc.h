@@ -156,10 +156,19 @@ typedef struct _DRV_VENC_MODPARAM_S {
 } drv_venc_param_mod_s;
 
 typedef struct _venc_context {
-    venc_chn_context * chn_handle[VENC_MAX_CHN_NUM];
-    unsigned int chn_status[VENC_MAX_CHN_NUM];
+    /* Channel tables indexed by the channel number, sized for the chips that
+     * are present (VENC_MAX_CHN_NUM entries per chip); chn_cap is the number of
+     * entries allocated. See venc_chn_arrays_grow(). */
+    venc_chn_context * *chn_handle;
+    unsigned int *chn_status;
+    unsigned int chn_cap;
     drv_venc_param_mod_s ModParam;
 } venc_context;
+
+/* Make the per-channel tables hold at least VENC_MAX_CHN_NUM * soc_cnt entries. */
+int venc_chn_arrays_grow(int soc_cnt);
+/* Number of entries currently allocated in the per-channel tables. */
+unsigned int venc_chn_capacity(void);
 
 
 #define Q_TABLE_MAX 99

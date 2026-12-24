@@ -25,6 +25,10 @@
 #include "jputypes.h"
 #include "regdefine.h"
 #include "platform.h"
+/* Number of JPU cores on the devices that are actually present.
+ * The devices do not change after the driver is loaded, so loops must
+ * stop there instead of walking every possible core slot. */
+extern int get_max_num_jpu_core(void);
 
 #define JPU_DEVICE_NAME "/dev/jpu"
 #define JDI_INSTANCE_POOL_SIZE          sizeof(jpu_instance_pool_t)
@@ -39,8 +43,8 @@ extern int jpu_free_memory(jpudrv_buffer_t *arg);
 extern int jpu_alloc_memory(jpudrv_buffer_t *arg);
 extern int jpu_invalidate_cache(jpudrv_buffer_t *arg);
 extern int jpu_flush_cache(jpudrv_buffer_t *arg);
-extern int jpu_core_release_resource(int id);
-extern int jpu_core_request_resource(int timeout);
+extern int jpu_core_release_resource(int soc_idx, int id);
+extern int jpu_core_request_resource(int soc_idx, int timeout);
 extern int jpu_open_device(void);
 extern int jpu_get_instancepool(jpudrv_buffer_t* arg);
 extern int jpu_open_instance(jpudrv_inst_info_t *instInfo);
@@ -82,11 +86,12 @@ typedef struct  {
     Int32                   task_num;
     Int32                   clock_state[MAX_NUM_JPU_CORE];
     jpudrv_buffer_t         jdb_register[MAX_NUM_JPU_CORE];
-    jpudrv_buffer_pool_t    jpu_buffer_pool[MAX_JPU_BUFFER_POOL];
+    jpudrv_buffer_pool_t    jpu_buffer_pool[MAX_NUM_SOPHON_SOC][MAX_JPU_BUFFER_POOL];
     Int32                   jpu_buffer_pool_count;
 } jdi_info_t;
 
 static jdi_info_t *s_jdi_info;
+static int g_jdi_last_soc_idx = 0;
 
 static Int32 swap_endian(BYTE* data, size_t len, Uint32 endian);
 
@@ -151,7 +156,7 @@ int jdi_init(void)
         return -1;
     }
 
-    memset(jdi->jpu_buffer_pool, 0x00, sizeof(jpudrv_buffer_pool_t)*MAX_JPU_BUFFER_POOL);
+    memset(jdi->jpu_buffer_pool, 0x00, sizeof(jpudrv_buffer_pool_t)*MAX_NUM_SOPHON_SOC*MAX_JPU_BUFFER_POOL);
 
     if (!jdi_get_instance_pool()) {
         JLOG(ERR, "[JDI] fail to create instance pool for saving context \n");
@@ -170,7 +175,7 @@ int jdi_init(void)
         jdi->pjip->instance_pool_inited = TRUE;
     }
 
-    for (i=0; i<MAX_NUM_JPU_CORE; i++) {
+    for (i=0; i<get_max_num_jpu_core(); i++) {
         jpu_get_register_info(i, &jdi->jdb_register[i]);
         jdi_set_clock_gate(i, 1);
     }
@@ -206,7 +211,7 @@ int jdi_release(void)
         return 0;
     }
 
-    for (i=0; i<MAX_NUM_JPU_CORE; i++)
+    for (i=0; i<get_max_num_jpu_core(); i++)
         jdi_set_clock_gate(i, 0);
 
     vfree(s_jdi_info);
@@ -310,29 +315,31 @@ void jdi_unlock(void)
 void jdi_write_register(int core_idx, unsigned long addr, unsigned int data)
 {
     jdi_info_t *jdi = s_jdi_info;
+    int soc_idx = core_idx / MAX_NUM_JPU_CORE_CHIP;
 
     if(!jdi || jdi->jpu_fd == -1 || jdi->jpu_fd == 0x00)
         return;
-    if (jdi->jdb_register[core_idx].virt_addr == 0)
+    if (jdi->jdb_register[core_idx].virt_addr == 0 && jdi->jdb_register[core_idx].phys_addr == 0)
         return;
 
     //JLOG(INFO, "jdi_write_register core[%d] reg_addr:%x data:%x\n", core_idx, addr, data);
-    platform_write_register(addr + jdi->jdb_register[core_idx].phys_addr, (unsigned int *)(addr + jdi->jdb_register[core_idx].virt_addr), data);
+    platform_write_register(soc_idx, addr + jdi->jdb_register[core_idx].phys_addr, (unsigned int *)(addr + jdi->jdb_register[core_idx].virt_addr), data);
 }
 
 unsigned long jdi_read_register(int core_idx, unsigned long addr)
 {
     jdi_info_t *jdi;
+    int soc_idx = core_idx / MAX_NUM_JPU_CORE_CHIP;
 
     jdi = s_jdi_info;
 
     if(!jdi || jdi->jpu_fd == -1 || jdi->jpu_fd == 0x00)
         return (unsigned int)-1;
-    if (jdi->jdb_register[core_idx].virt_addr == 0)
+    if (jdi->jdb_register[core_idx].virt_addr == 0 && jdi->jdb_register[core_idx].phys_addr == 0)
         return (unsigned int)-1;
 
     // JLOG(INFO, "jdi_read_register core[%d] reg_addr:0x%x\n", core_idx, addr);
-    return platform_read_register(addr + jdi->jdb_register[core_idx].phys_addr, (unsigned int *)(addr + jdi->jdb_register[core_idx].virt_addr));
+    return platform_read_register(soc_idx, addr + jdi->jdb_register[core_idx].phys_addr, (unsigned int *)(addr + jdi->jdb_register[core_idx].virt_addr));
 }
 
 void jdi_write_bbc_register_ext(int core_idx, int inst_idx, uint32_t addr, uint64_t data)
@@ -409,9 +416,20 @@ uint64_t jdi_read_bbc_register_ext(int core_idx, int inst_idx, uint32_t addr)
 
 size_t jdi_write_memory(unsigned long addr, unsigned char *data, size_t len, int endian)
 {
+    return jdi_write_memory_soc(g_jdi_last_soc_idx, addr, data, len, endian);
+}
+
+void jdi_set_current_soc_idx(int soc_idx)
+{
+    g_jdi_last_soc_idx = soc_idx;
+}
+
+size_t jdi_write_memory_soc(int soc_idx, unsigned long addr, unsigned char *data, size_t len, int endian)
+{
     jdi_info_t *jdi;
     jpudrv_buffer_t jdb;
     Uint32          i;
+    int s, s_lo, s_hi;
 #ifdef PLATFORM_SOC
     unsigned long offset;
 #endif
@@ -423,16 +441,26 @@ size_t jdi_write_memory(unsigned long addr, unsigned char *data, size_t len, int
 
     memset(&jdb, 0x00, sizeof(jpudrv_buffer_t));
 
+    if (soc_idx >= 0 && soc_idx < MAX_NUM_SOPHON_SOC) {
+        s_lo = soc_idx; s_hi = soc_idx;
+    } else {
+        s_lo = 0; s_hi = MAX_NUM_SOPHON_SOC - 1;
+    }
+
     jdi_lock();
-    for (i=0; i<MAX_JPU_BUFFER_POOL; i++)
-    {
-        if (jdi->jpu_buffer_pool[i].inuse == 1)
+    for (s = s_lo; s <= s_hi; s++) {
+        for (i=0; i<MAX_JPU_BUFFER_POOL; i++)
         {
-            jdb = jdi->jpu_buffer_pool[i].jdb;
-            if (addr >= jdb.phys_addr && addr < (jdb.phys_addr + jdb.size)) {
-                break;
+            if (jdi->jpu_buffer_pool[s][i].inuse == 1)
+            {
+                jdb = jdi->jpu_buffer_pool[s][i].jdb;
+                if (addr >= jdb.phys_addr && addr < (jdb.phys_addr + jdb.size)) {
+                    break;
+                }
             }
         }
+        if (i != MAX_JPU_BUFFER_POOL)
+            break;
     }
     jdi_unlock();
 
@@ -454,7 +482,15 @@ size_t jdi_write_memory(unsigned long addr, unsigned char *data, size_t len, int
     offset = addr - (unsigned long)jdb.phys_addr;
     memcpy((void *)((unsigned long)jdb.virt_addr+offset), data, len);
 #else
-    pcie_memcpy_s2d(addr, (void *)data, len);
+    {
+        int s2d_ret = pcie_memcpy_s2d(jdb.soc_idx, addr, (void *)data, len);
+
+        if (s2d_ret) {
+            JLOG(ERR, "pcie_memcpy_s2d failed ret=%d soc=%d addr=0x%lx len=%zu\n",
+                s2d_ret, jdb.soc_idx, addr, len);
+            return -1;
+        }
+    }
 #endif
     if(jdb.is_cached)
     {
@@ -469,9 +505,15 @@ size_t jdi_write_memory(unsigned long addr, unsigned char *data, size_t len, int
 
 size_t jdi_read_memory(unsigned long addr, unsigned char *data, size_t len, int endian)
 {
+    return jdi_read_memory_soc(g_jdi_last_soc_idx, addr, data, len, endian);
+}
+
+size_t jdi_read_memory_soc(int soc_idx, unsigned long addr, unsigned char *data, size_t len, int endian)
+{
     jdi_info_t *jdi;
     jpudrv_buffer_t jdb;
     int i;
+    int s, s_lo, s_hi;
 #ifdef PLATFORM_SOC
     unsigned long offset;
 #endif
@@ -483,15 +525,25 @@ size_t jdi_read_memory(unsigned long addr, unsigned char *data, size_t len, int 
 
     memset(&jdb, 0x00, sizeof(jpudrv_buffer_t));
 
+    if (soc_idx >= 0 && soc_idx < MAX_NUM_SOPHON_SOC) {
+        s_lo = soc_idx; s_hi = soc_idx;
+    } else {
+        s_lo = 0; s_hi = MAX_NUM_SOPHON_SOC - 1;
+    }
+
     jdi_lock();
-    for (i=0; i<MAX_JPU_BUFFER_POOL; i++)
-    {
-        if (jdi->jpu_buffer_pool[i].inuse == 1)
+    for (s = s_lo; s <= s_hi; s++) {
+        for (i=0; i<MAX_JPU_BUFFER_POOL; i++)
         {
-            jdb = jdi->jpu_buffer_pool[i].jdb;
-            if (addr >= jdb.phys_addr && addr < (jdb.phys_addr + jdb.size))
-                break;
+            if (jdi->jpu_buffer_pool[s][i].inuse == 1)
+            {
+                jdb = jdi->jpu_buffer_pool[s][i].jdb;
+                if (addr >= jdb.phys_addr && addr < (jdb.phys_addr + jdb.size))
+                    break;
+            }
         }
+        if (i != MAX_JPU_BUFFER_POOL)
+            break;
     }
     jdi_unlock();
 
@@ -513,7 +565,7 @@ size_t jdi_read_memory(unsigned long addr, unsigned char *data, size_t len, int 
     offset = addr - (unsigned long)jdb.phys_addr;
     memcpy(data, (const void *)((unsigned long)jdb.virt_addr+offset), len);
 #else
-    pcie_memcpy_d2s((void *)data, addr, len);
+    pcie_memcpy_d2s(jdb.soc_idx, (void *)data, addr, len);
 #endif
     swap_endian(data, len,  endian);
 
@@ -524,11 +576,15 @@ int jdi_insert_external_memory(jpu_buffer_t *vb)
 {
     jdi_info_t *jdi;
     int i;
+    int soc_idx = vb->soc_idx;
     jpudrv_buffer_t jdb;
 
     jdi = s_jdi_info;
 
     if(!jdi || jdi->jpu_fd==-1 || jdi->jpu_fd == 0x00)
+        return -1;
+
+    if (soc_idx < 0 || soc_idx >= MAX_NUM_SOPHON_SOC)
         return -1;
 
     memset(&jdb, 0x00, sizeof(jpudrv_buffer_t));
@@ -538,15 +594,16 @@ int jdi_insert_external_memory(jpu_buffer_t *vb)
     jdb.base = vb->base;
     jdb.virt_addr = vb->virt_addr;
     jdb.is_cached = vb->is_cached;  // external memory must be invalidate/flush
+    jdb.soc_idx = soc_idx;
 
     jdi_lock();
     for (i=0; i<MAX_JPU_BUFFER_POOL; i++)
     {
-        if (jdi->jpu_buffer_pool[i].inuse == 0)
+        if (jdi->jpu_buffer_pool[soc_idx][i].inuse == 0)
         {
-            jdi->jpu_buffer_pool[i].jdb = jdb;
+            jdi->jpu_buffer_pool[soc_idx][i].jdb = jdb;
             jdi->jpu_buffer_pool_count++;
-            jdi->jpu_buffer_pool[i].inuse = 1;
+            jdi->jpu_buffer_pool[soc_idx][i].inuse = 1;
             break;
         }
     }
@@ -561,12 +618,16 @@ void jdi_remove_external_memory(jpu_buffer_t *vb)
 {
     jdi_info_t *jdi;
     int i;
+    int soc_idx = vb->soc_idx;
     jpudrv_buffer_t jdb;
 
 
     jdi = s_jdi_info;
 
     if(!vb || !jdi || jdi->jpu_fd==-1 || jdi->jpu_fd == 0x00)
+        return;
+
+    if (soc_idx < 0 || soc_idx >= MAX_NUM_SOPHON_SOC)
         return;
 
     if (vb->size == 0)
@@ -576,10 +637,10 @@ void jdi_remove_external_memory(jpu_buffer_t *vb)
 
     jdi_lock();
     for (i=0; i<MAX_JPU_BUFFER_POOL; i++) {
-        if (jdi->jpu_buffer_pool[i].jdb.phys_addr == vb->phys_addr) {
-            jdi->jpu_buffer_pool[i].inuse = 0;
+        if (jdi->jpu_buffer_pool[soc_idx][i].jdb.phys_addr == vb->phys_addr) {
+            jdi->jpu_buffer_pool[soc_idx][i].inuse = 0;
             jdi->jpu_buffer_pool_count--;
-            jdb = jdi->jpu_buffer_pool[i].jdb;
+            jdb = jdi->jpu_buffer_pool[soc_idx][i].jdb;
             break;
         }
     }
@@ -599,6 +660,7 @@ int jdi_allocate_dma_memory(jpu_buffer_t *vb)
 {
     jdi_info_t *jdi;
     int i;
+    int soc_idx = vb->soc_idx;
     jpudrv_buffer_t jdb;
 
     jdi = s_jdi_info;
@@ -606,10 +668,14 @@ int jdi_allocate_dma_memory(jpu_buffer_t *vb)
     if(!jdi || jdi->jpu_fd==-1 || jdi->jpu_fd == 0x00)
         return -1;
 
+    if (soc_idx < 0 || soc_idx >= MAX_NUM_SOPHON_SOC)
+        return -1;
+
     memset(&jdb, 0x00, sizeof(jpudrv_buffer_t));
 
     jdb.size = vb->size;
     jdb.is_cached = vb->is_cached;
+    jdb.soc_idx = vb->soc_idx;
     if(jpu_alloc_memory(&jdb)) {
         JLOG(ERR, "alloc memory fail, size:%ld\n", jdb.size);
         return -1;
@@ -627,11 +693,11 @@ int jdi_allocate_dma_memory(jpu_buffer_t *vb)
     jdi_lock();
     for (i=0; i<MAX_JPU_BUFFER_POOL; i++)
     {
-        if (jdi->jpu_buffer_pool[i].inuse == 0)
+        if (jdi->jpu_buffer_pool[soc_idx][i].inuse == 0)
         {
-            jdi->jpu_buffer_pool[i].jdb = jdb;
+            jdi->jpu_buffer_pool[soc_idx][i].jdb = jdb;
             jdi->jpu_buffer_pool_count++;
-            jdi->jpu_buffer_pool[i].inuse = 1;
+            jdi->jpu_buffer_pool[soc_idx][i].inuse = 1;
             break;
         }
     }
@@ -645,12 +711,16 @@ void jdi_free_dma_memory(jpu_buffer_t *vb)
 {
     jdi_info_t *jdi;
     int i;
+    int soc_idx = vb->soc_idx;
     jpudrv_buffer_t jdb;
 
 
     jdi = s_jdi_info;
 
     if(!vb || !jdi || jdi->jpu_fd==-1 || jdi->jpu_fd == 0x00)
+        return;
+
+    if (soc_idx < 0 || soc_idx >= MAX_NUM_SOPHON_SOC)
         return;
 
     if (vb->size == 0)
@@ -660,10 +730,10 @@ void jdi_free_dma_memory(jpu_buffer_t *vb)
 
     jdi_lock();
     for (i=0; i<MAX_JPU_BUFFER_POOL; i++) {
-        if (jdi->jpu_buffer_pool[i].jdb.phys_addr == vb->phys_addr) {
-            jdi->jpu_buffer_pool[i].inuse = 0;
+        if (jdi->jpu_buffer_pool[soc_idx][i].jdb.phys_addr == vb->phys_addr) {
+            jdi->jpu_buffer_pool[soc_idx][i].inuse = 0;
             jdi->jpu_buffer_pool_count--;
-            jdb = jdi->jpu_buffer_pool[i].jdb;
+            jdb = jdi->jpu_buffer_pool[soc_idx][i].jdb;
             break;
         }
     }
@@ -947,16 +1017,17 @@ Int32 swap_endian(BYTE* data, size_t len, Uint32 endian)
     return changes == 0 ? 0 : 1;
 }
 
-void jdi_release_core(int coreidx)
+void jdi_release_core(int core_idx)
 {
-    jpu_core_release_resource(coreidx);
+    int soc_idx = core_idx / MAX_NUM_JPU_CORE_CHIP;
+    jpu_core_release_resource(soc_idx, core_idx);
 
     return;
 }
 
-int jdi_request_core(int timeout)
+int jdi_request_core(int soc_idx, int timeout)
 {
-    return jpu_core_request_resource(timeout);
+    return jpu_core_request_resource(soc_idx, timeout);
 }
 
 void jpu_update_stat_cycles(int coreIdx, int hwCycles)

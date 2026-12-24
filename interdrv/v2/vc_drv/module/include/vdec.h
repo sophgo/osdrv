@@ -102,9 +102,18 @@ typedef struct _vdec_chn_context {
 } vdec_chn_context;
 
 typedef struct _vdec_context {
-    vdec_chn_context *chn_handle[VDEC_MAX_CHN_NUM];
+    /* Channel table indexed by the channel number, sized for the chips that are
+     * present (VDEC_MAX_CHN_NUM entries per chip); chn_cap is the number of
+     * entries allocated. See vdec_chn_arrays_grow(). */
+    vdec_chn_context * *chn_handle;
+    unsigned int chn_cap;
     vdec_mod_param_s g_stModParam;
 } vdec_context;
+
+/* Make the per-channel table hold at least VDEC_MAX_CHN_NUM * soc_cnt entries. */
+int vdec_chn_arrays_grow(int soc_cnt);
+/* Number of entries currently allocated in the per-channel table. */
+unsigned int vdec_chn_capacity(void);
 
 #define DRV_VDEC_NO_INPUT -10
 #define DRV_VDEC_INPUT_ERR -11

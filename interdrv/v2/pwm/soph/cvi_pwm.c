@@ -603,6 +603,8 @@ static int pwm_cv_capture(struct pwm_chip *chip, struct pwm_device *pwm_dev,
 	unsigned int hwpwm = pwm_dev->hwpwm;
 	int ret;
 
+#ifndef CONFIG_ARCH_CV84X6
+	/* CV84x6: tach is a dedicated pin, keep PWM output on */
 	ret = pwm_cv_read_reg(our_chip, REG_PWM_OE, &value);
 	if (ret)
 		return ret;
@@ -611,6 +613,7 @@ static int pwm_cv_capture(struct pwm_chip *chip, struct pwm_device *pwm_dev,
 	if (ret)
 		return ret;
 	pr_debug("pwm_cv_capture: REG_PWM_OE = %x\n", value);
+#endif
 
 	ret = pwm_cv_write_reg(our_chip, REG_GROUP * hwpwm + REG_FREQNUM, 1);
 	if (ret)

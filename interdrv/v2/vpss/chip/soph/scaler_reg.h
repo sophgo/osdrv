@@ -2,11 +2,6 @@
 #define _SCL_REG_H_
 
 #ifdef MEDIA_V3
-	// #define REG_VPSS_T1_BASE 0x23020000
-	// #define REG_VPSS_T2_BASE 0x23120000
-	// #define REG_VPSS_T3_BASE 0x23220000
-	// #define REG_VPSS_T4_BASE 0x23320000
-	// #define REG_VPSS_D_BASE 0x67110000
 	#define REG_VD0_STS_BASE 0x23000000
 	#define REG_VD1_STS_BASE 0x23100000
 	#define REG_VD2_STS_BASE 0x23200000
@@ -22,10 +17,6 @@
 	#define REG_VPSS_IP_IDX(x) (x < 3 ? x : (x < 6 ? (x - 3) : (x < 9 ? (x - 6) : (x < 12 ? (x - 9) : 0))))
 	#define REG_VPSS_SIZE(x) 0X10000
 #else
-	// #define REG_VPSS_V_BASE 0x68080000
-	// #define REG_VPSS_T1_BASE 0x23020000
-	// #define REG_VPSS_T2_BASE 0x24020000
-	// #define REG_VPSS_D_BASE 0x67010000
 	#define REG_TOP_RESET_BASE 0x28103000
 	#define REG_VI_STS_BASE 0x680be000
 	#define REG_VO_SYS_BASE 0x67000000
@@ -42,7 +33,6 @@
 #define REG_GOP1_OFFSET 0x2000
 #define REG_ODMA_OFFSET 0X2400
 #define REG_FBD_OFFSET 0X2800
-
 
 #define REG_SCL_TOP_BASE(x) (REG_VPSS_BASE(x) + REG_VPSS_SIZE(x) * (REG_VPSS_IP_IDX(x)) + REG_TOP_OFFSET)
 #define REG_SCL_CMDQ_BASE(x) (REG_VPSS_BASE(x) + REG_VPSS_SIZE(x) * (REG_VPSS_IP_IDX(x)) + REG_CMDQ_OFFSET)
@@ -107,7 +97,6 @@
 #define REG_SCL_IMG_SB_REG_C_STAT(x) (REG_SCL_IMG_BASE(x) + 0x94)
 #define REG_SCL_IMG_SB_REG_Y_STAT(x) (REG_SCL_IMG_BASE(x) + 0x98)
 #define REG_SCL_IMG_DUP2FANCY(x) (REG_SCL_IMG_BASE(x) + 0x9c)
-
 
 // ============== SCL ============== //
 // SCL

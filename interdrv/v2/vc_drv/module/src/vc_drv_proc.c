@@ -4,24 +4,35 @@
 #include <linux/uaccess.h>
 #include <linux/platform_device.h>
 #include <linux/version.h>
+struct bm_device_info;
+#include "bm_debug.h"
 #include <generated/compile.h>
 #include <linux/fs.h>
 #include <base_ctx.h>
 #include <linux/comm_venc.h>
 #include <linux/comm_vdec.h>
 #include <linux/utsname.h>
+#include <generated/utsrelease.h>
 
 #include "drv_venc.h"
 #include "drv_vdec.h"
 #include "venc.h"
 #include "vdec.h"
 
+//#include "vpuconfig.h"
 #include "vc_drv_proc.h"
 
 extern venc_context *handle;
 extern uint32_t MaxVencChnNum;
 extern vdec_context *vdec_handle;
 extern uint32_t MaxVdecChnNum;
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5,17,0)
+#include <linux/proc_fs.h>
+#define VC_PDE_DATA(inode) pde_data(inode)
+#else
+#define VC_PDE_DATA(inode) PDE_DATA(inode)
+#endif
 
 proc_debug_config_t tVencDebugConfig = { .u32DbgMask = 0x1, .u32EndFrmIdx = UINT_MAX };
 proc_debug_config_t tVdecDebugConfig = { .u32DbgMask = 0x1, .u32EndFrmIdx = UINT_MAX };
@@ -254,7 +265,12 @@ static void get_framerate(venc_chn_attr_s *pstChnAttr, unsigned int *pu32SrcFram
 
 static int venc_proc_show(struct seq_file *m, void *v)
 {
-    seq_printf(m, "Module: [VENC] System Build Time [%s]\n", init_utsname()->release);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5,0,0)
+    seq_printf(m, "Module: [VENC] System Build Time [%s %s]\n",
+               init_utsname()->release, init_utsname()->version);
+#else
+    seq_printf(m, "Module: [VENC] System Build Time [%s]\n", UTS_RELEASE);
+#endif
 
     if (handle != NULL) {
         int idx = 0;
@@ -270,7 +286,7 @@ static int venc_proc_show(struct seq_file *m, void *v)
             pVencModParam->stVencModParam.u32FrameBufRecycle,
             MaxVencChnNum);
 
-        for (idx = 0; idx < MaxVencChnNum; idx++) {
+        for (idx = 0; idx < MaxVencChnNum && idx < venc_chn_capacity(); idx++) {
             if (handle && handle->chn_handle[idx] != NULL) {
                 char cCodecType[6] = { '\0' };
                 char cRcMode[6] = { '\0' };
@@ -478,7 +494,7 @@ static int venc_proc_show(struct seq_file *m, void *v)
 
 static int venc_proc_open(struct inode *inode, struct file *file)
 {
-    return single_open(file, venc_proc_show, NULL);
+    return single_open(file, venc_proc_show, VC_PDE_DATA(inode));
 }
 
 static ssize_t
@@ -598,24 +614,15 @@ static ssize_t venc_proc_write(struct file *file, const char __user *user_buf,
                     cVencDbgNoDataTimeoutPrefix);
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
-static const struct proc_ops venc_proc_fops = {
-    .proc_open = venc_proc_open,
-    .proc_read = seq_read,
-    .proc_write = venc_proc_write,
-    .proc_lseek = seq_lseek,
-    .proc_release = single_release,
+static const struct BM_PROC_FILE_OPS venc_proc_fops = {
+	BM_PROC_OWNER(THIS_MODULE)
+	BM_PROC_OPEN = venc_proc_open,
+	BM_PROC_READ = seq_read,
+	BM_PROC_WRITE = venc_proc_write,
+	BM_PROC_LLSEEK = seq_lseek,
+	BM_PROC_RELEASE = single_release,
 };
-#else
-static const struct file_operations venc_proc_fops = {
-    .owner = THIS_MODULE,
-    .open = venc_proc_open,
-    .read = seq_read,
-    .write = venc_proc_write,
-    .llseek = seq_lseek,
-    .release = single_release,
-};
-#endif
+
 
 int venc_proc_init(struct device *dev)
 {
@@ -639,7 +646,7 @@ static int h265e_proc_show(struct seq_file *m, void *v)
     int idx = 0;
     drv_venc_param_mod_s *pVencModParam;
 
-    seq_printf(m, "Module: [H265E] System Build Time [%s]\n", init_utsname()->release);
+    seq_printf(m, "Module: [H265E] System Build Time [%s]\n", UTS_RELEASE);
 
     if (handle == NULL)
         return 0;
@@ -665,7 +672,7 @@ static int h265e_proc_show(struct seq_file *m, void *v)
            pVencModParam->stH265eModParam.u32SingleEsBufSize,
            pVencModParam->stH265eModParam.enRefreshType);
 
-    for (idx = 0; idx < MaxVencChnNum; idx++) {
+    for (idx = 0; idx < MaxVencChnNum && idx < venc_chn_capacity(); idx++) {
         if (handle->chn_handle[idx] != NULL &&
             handle->chn_handle[idx]->pChnAttr->stVencAttr.enType ==
                 PT_H265) {
@@ -720,25 +727,17 @@ static int h265e_proc_show(struct seq_file *m, void *v)
 
 static int h265e_proc_open(struct inode *inode, struct file *file)
 {
-    return single_open(file, h265e_proc_show, NULL);
+    return single_open(file, h265e_proc_show, VC_PDE_DATA(inode));
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
-static const struct proc_ops h265e_proc_fops = {
-    .proc_open = h265e_proc_open,
-    .proc_read = seq_read,
-    .proc_lseek = seq_lseek,
-    .proc_release = single_release,
+static const struct BM_PROC_FILE_OPS h265e_proc_fops = {
+	BM_PROC_OWNER(THIS_MODULE)
+	BM_PROC_OPEN = h265e_proc_open,
+	BM_PROC_READ = seq_read,
+	BM_PROC_LLSEEK = seq_lseek,
+	BM_PROC_RELEASE = single_release,
 };
-#else
-static const struct file_operations h265e_proc_fops = {
-    .owner = THIS_MODULE,
-    .open = h265e_proc_open,
-    .read = seq_read,
-    .llseek = seq_lseek,
-    .release = single_release,
-};
-#endif
+
 
 static int codecinst_proc_show(struct seq_file *m, void *v)
 {
@@ -747,12 +746,12 @@ static int codecinst_proc_show(struct seq_file *m, void *v)
     venc_enc_ctx *pEncCtx;
     payload_type_e enType;
 
-    seq_printf(m, "Module: [CodecInst] System Build Time [%s]\n", init_utsname()->release);
+    seq_printf(m, "Module: [CodecInst] System Build Time [%s]\n", UTS_RELEASE);
 
     if (handle == NULL)
         return 0;
 
-    for (idx = 0; idx < MaxVencChnNum; idx++) {
+    for (idx = 0; idx < MaxVencChnNum && idx < venc_chn_capacity(); idx++) {
         pChnHandle = handle->chn_handle[idx];
         if (pChnHandle != NULL) {
             pEncCtx = &pChnHandle->encCtx;
@@ -772,27 +771,19 @@ static int codecinst_proc_show(struct seq_file *m, void *v)
 
 static int codecinst_proc_open(struct inode *inode, struct file *file)
 {
-    return single_open(file, codecinst_proc_show, NULL);
+    return single_open(file, codecinst_proc_show, VC_PDE_DATA(inode));
 }
 
 
 
-#if (KERNEL_VERSION(5, 10, 0) <= LINUX_VERSION_CODE)
-static const struct proc_ops codecinst_proc_fops = {
-    .proc_open = codecinst_proc_open,
-    .proc_read = seq_read,
-    .proc_lseek = seq_lseek,
-    .proc_release = single_release,
+static const struct BM_PROC_FILE_OPS codecinst_proc_fops = {
+	BM_PROC_OWNER(THIS_MODULE)
+	BM_PROC_OPEN = codecinst_proc_open,
+	BM_PROC_READ = seq_read,
+	BM_PROC_LLSEEK = seq_lseek,
+	BM_PROC_RELEASE = single_release,
 };
-#else
-static const struct file_operations codecinst_proc_fops = {
-    .owner = THIS_MODULE,
-    .open = codecinst_proc_open,
-    .read = seq_read,
-    .llseek = seq_lseek,
-    .release = single_release,
-};
-#endif
+
 
 
 int codecinst_proc_init(struct device *dev)
@@ -840,7 +831,7 @@ static int h264e_proc_show(struct seq_file *m, void *v)
     drv_venc_param_mod_s *pVencModParam;
     unsigned int u32Profile;
 
-    seq_printf(m, "Module: [H264E] System Build Time [%s]\n", init_utsname()->release);
+    seq_printf(m, "Module: [H264E] System Build Time [%s]\n", UTS_RELEASE);
 
     if (handle == NULL)
         return 0;
@@ -863,7 +854,7 @@ static int h264e_proc_show(struct seq_file *m, void *v)
            pVencModParam->stH264eModParam.bSingleEsBuf,
            pVencModParam->stH264eModParam.u32SingleEsBufSize);
 
-    for (idx = 0; idx < MaxVencChnNum; idx++) {
+    for (idx = 0; idx < MaxVencChnNum && idx < venc_chn_capacity(); idx++) {
         if (handle->chn_handle[idx] != NULL &&
             handle->chn_handle[idx]->pChnAttr->stVencAttr.enType ==
                 PT_H264) {
@@ -923,25 +914,17 @@ static int h264e_proc_show(struct seq_file *m, void *v)
 
 static int h264e_proc_open(struct inode *inode, struct file *file)
 {
-    return single_open(file, h264e_proc_show, NULL);
+    return single_open(file, h264e_proc_show, VC_PDE_DATA(inode));
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
-static const struct proc_ops h264e_proc_fops = {
-    .proc_open = h264e_proc_open,
-    .proc_read = seq_read,
-    .proc_lseek = seq_lseek,
-    .proc_release = single_release,
+static const struct BM_PROC_FILE_OPS h264e_proc_fops = {
+	BM_PROC_OWNER(THIS_MODULE)
+	BM_PROC_OPEN = h264e_proc_open,
+	BM_PROC_READ = seq_read,
+	BM_PROC_LLSEEK = seq_lseek,
+	BM_PROC_RELEASE = single_release,
 };
-#else
-static const struct file_operations h264e_proc_fops = {
-    .owner = THIS_MODULE,
-    .open = h264e_proc_open,
-    .read = seq_read,
-    .llseek = seq_lseek,
-    .release = single_release,
-};
-#endif
+
 
 int h264e_proc_init(struct device *dev)
 {
@@ -966,7 +949,7 @@ static int jpege_proc_show(struct seq_file *m, void *v)
     int idx = 0;
     drv_venc_param_mod_s *pVencModParam;
 
-    seq_printf(m, "Module: [JPEGE] System Build Time [%s]\n", init_utsname()->release);
+    seq_printf(m, "Module: [JPEGE] System Build Time [%s]\n", UTS_RELEASE);
 
     if (handle == NULL)
         return 0;
@@ -1006,7 +989,7 @@ static int jpege_proc_show(struct seq_file *m, void *v)
         pVencModParam->stJpegeModParam.JpegMarkerOrder[14],
         pVencModParam->stJpegeModParam.JpegMarkerOrder[15]);
 
-    for (idx = 0; idx < MaxVencChnNum; idx++) {
+    for (idx = 0; idx < MaxVencChnNum && idx < venc_chn_capacity(); idx++) {
         if (handle->chn_handle[idx] != NULL &&
             (handle->chn_handle[idx]->pChnAttr->stVencAttr.enType ==
                  PT_JPEG ||
@@ -1068,25 +1051,17 @@ static int jpege_proc_show(struct seq_file *m, void *v)
 
 static int jpege_proc_open(struct inode *inode, struct file *file)
 {
-    return single_open(file, jpege_proc_show, NULL);
+    return single_open(file, jpege_proc_show, VC_PDE_DATA(inode));
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
-static const struct proc_ops jpege_proc_fops = {
-    .proc_open = jpege_proc_open,
-    .proc_read = seq_read,
-    .proc_lseek = seq_lseek,
-    .proc_release = single_release,
+static const struct BM_PROC_FILE_OPS jpege_proc_fops = {
+	BM_PROC_OWNER(THIS_MODULE)
+	BM_PROC_OPEN = jpege_proc_open,
+	BM_PROC_READ = seq_read,
+	BM_PROC_LLSEEK = seq_lseek,
+	BM_PROC_RELEASE = single_release,
 };
-#else
-static const struct file_operations jpege_proc_fops = {
-    .owner = THIS_MODULE,
-    .open = jpege_proc_open,
-    .read = seq_read,
-    .llseek = seq_lseek,
-    .release = single_release,
-};
-#endif
+
 
 int jpege_proc_init(struct device *dev)
 {
@@ -1110,12 +1085,12 @@ static int rc_proc_show(struct seq_file *m, void *v)
 {
     int idx = 0;
 
-    seq_printf(m, "Module: [RC] System Build Time [%s]\n", init_utsname()->release);
+    seq_printf(m, "Module: [RC] System Build Time [%s]\n", UTS_RELEASE);
 
     if (handle == NULL)
         return 0;
 
-    for (idx = 0; idx < MaxVencChnNum; idx++) {
+    for (idx = 0; idx < MaxVencChnNum && idx < venc_chn_capacity(); idx++) {
         if (handle->chn_handle[idx] != NULL) {
             char cCodecType[16] = { '\0' };
             char cRcMode[8] = { '\0' };
@@ -1722,25 +1697,17 @@ static int rc_proc_show(struct seq_file *m, void *v)
 
 static int rc_proc_open(struct inode *inode, struct file *file)
 {
-    return single_open(file, rc_proc_show, NULL);
+    return single_open(file, rc_proc_show, VC_PDE_DATA(inode));
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
-static const struct proc_ops rc_proc_fops = {
-    .proc_open = rc_proc_open,
-    .proc_read = seq_read,
-    .proc_lseek = seq_lseek,
-    .proc_release = single_release,
+static const struct BM_PROC_FILE_OPS rc_proc_fops = {
+	BM_PROC_OWNER(THIS_MODULE)
+	BM_PROC_OPEN = rc_proc_open,
+	BM_PROC_READ = seq_read,
+	BM_PROC_LLSEEK = seq_lseek,
+	BM_PROC_RELEASE = single_release,
 };
-#else
-static const struct file_operations rc_proc_fops = {
-    .owner = THIS_MODULE,
-    .open = rc_proc_open,
-    .read = seq_read,
-    .llseek = seq_lseek,
-    .release = single_release,
-};
-#endif
+
 
 int rc_proc_init(struct device *dev)
 {
@@ -1761,7 +1728,7 @@ int rc_proc_deinit(void)
 
 static int vdec_proc_show(struct seq_file *m, void *v)
 {
-    seq_printf(m, "Module: [VDEC] System Build Time [%s]\n", init_utsname()->release);
+    seq_printf(m, "Module: [VDEC] System Build Time [%s]\n", UTS_RELEASE);
 
     if (vdec_handle != NULL) {
         int idx;
@@ -1796,7 +1763,7 @@ static int vdec_proc_show(struct seq_file *m, void *v)
             pVdecModParam->stPictureModParam.bDynamicAllocate,
             pVdecModParam->stPictureModParam.enCapStrategy);
 
-        for (idx = 0; idx < MaxVdecChnNum; idx++) {
+        for (idx = 0; idx < MaxVdecChnNum && idx < vdec_chn_capacity(); idx++) {
             if (vdec_handle &&
                 vdec_handle->chn_handle[idx] != NULL) {
                 char cCodecType[16] = { '\0' };
@@ -1991,7 +1958,7 @@ static int vdec_proc_show(struct seq_file *m, void *v)
 
 static int vdec_proc_open(struct inode *inode, struct file *file)
 {
-    return single_open(file, vdec_proc_show, NULL);
+    return single_open(file, vdec_proc_show, VC_PDE_DATA(inode));
 }
 
 static ssize_t vdec_proc_write(struct file *file, const char __user *user_buf,
@@ -2029,24 +1996,15 @@ static ssize_t vdec_proc_write(struct file *file, const char __user *user_buf,
                     NULL);
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
-static const struct proc_ops vdec_proc_fops = {
-    .proc_open = vdec_proc_open,
-    .proc_read = seq_read,
-    .proc_write = vdec_proc_write,
-    .proc_lseek = seq_lseek,
-    .proc_release = single_release,
+static const struct BM_PROC_FILE_OPS vdec_proc_fops = {
+	BM_PROC_OWNER(THIS_MODULE)
+	BM_PROC_OPEN = vdec_proc_open,
+	BM_PROC_READ = seq_read,
+	BM_PROC_WRITE = vdec_proc_write,
+	BM_PROC_LLSEEK = seq_lseek,
+	BM_PROC_RELEASE = single_release,
 };
-#else
-static const struct file_operations vdec_proc_fops = {
-    .owner = THIS_MODULE,
-    .open = vdec_proc_open,
-    .read = seq_read,
-    .write = vdec_proc_write,
-    .llseek = seq_lseek,
-    .release = single_release,
-};
-#endif
+
 
 int vdec_proc_init(struct device *dev)
 {

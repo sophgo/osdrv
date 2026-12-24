@@ -269,6 +269,50 @@ static int vdec_init_handle(void)
 }
 
 
+/* The channel table is indexed by the channel number, and the range of valid channel
+ * numbers grows with the number of chips present (vc_drv.c accepts VDEC_MAX_CHN_NUM
+ * channels per chip). Size the table for the chips that are actually present, so it
+ * always matches that range check. Called once per chip detected
+ * (vc_drv_set_socnum) and again before a channel is created. */
+static DEFINE_MUTEX(vdec_chn_arrays_lock);
+
+int vdec_chn_arrays_grow(int soc_cnt)
+{
+    vdec_chn_context **chn_handle;
+    unsigned int cap;
+
+    if (vdec_handle == NULL)
+        return -1;
+    if (soc_cnt < 1)
+        soc_cnt = 1;
+
+    mutex_lock(&vdec_chn_arrays_lock);
+    cap = VDEC_MAX_CHN_NUM * soc_cnt;
+    if (vdec_handle->chn_cap >= cap) {
+        mutex_unlock(&vdec_chn_arrays_lock);
+        return 0;
+    }
+
+    chn_handle = vzalloc(cap * sizeof(*chn_handle));
+    if (!chn_handle) {
+        mutex_unlock(&vdec_chn_arrays_lock);
+        DRV_VDEC_ERR("no memory for %u decoder channels\n", cap);
+        return DRV_ERR_VDEC_NOMEM;
+    }
+    if (vdec_handle->chn_cap)    /* keep the channels that already exist */
+        memcpy(chn_handle, vdec_handle->chn_handle, vdec_handle->chn_cap * sizeof(*chn_handle));
+    vfree(vdec_handle->chn_handle);
+    vdec_handle->chn_handle = chn_handle;
+    vdec_handle->chn_cap = cap;
+    mutex_unlock(&vdec_chn_arrays_lock);
+    return 0;
+}
+
+unsigned int vdec_chn_capacity(void)
+{
+    return vdec_handle ? vdec_handle->chn_cap : 0;
+}
+
 int vdec_drv_init(void)
 {
     int s32Ret = 0;
@@ -279,14 +323,19 @@ int vdec_drv_init(void)
         s32Ret = DRV_ERR_VDEC_NOMEM;
     }
 
-    vdec_init_handle_pool();
+    /* one chip's worth from the start (all the SoC has); more chips grow it */
+    if (s32Ret == 0)
+        s32Ret = vdec_chn_arrays_grow(1);
+    vdec_init_handle_pool(0);
     return s32Ret;
 }
 
 void vdec_drv_deinit(void)
 {
-    if(vdec_handle)
+    if (vdec_handle) {
+        vfree(vdec_handle->chn_handle);
         MEM_FREE(vdec_handle);
+    }
     vdec_handle = NULL;
     vdec_deinit_handle_pool();
 
@@ -519,7 +568,7 @@ int drv_vdec_create_chn(vdec_chn VdChn, const vdec_chn_attr_s *pstAttr)
         }
 
         config.s32ChnNum = pChnHandle->VdChn;
-
+        config.soc_idx = pstChnAttr->u8SocIdx;
         /* Open JPU Devices */
         s32Ret = jpeg_dec_open(pChnHandle->pHandle, config);
         if (s32Ret != 0) {
@@ -571,6 +620,7 @@ int drv_vdec_create_chn(vdec_chn VdChn, const vdec_chn_attr_s *pstAttr)
 #ifdef MEDIA_V3
         pInitDecCfg->mmuMode = pstAttr->u32MmuMode;
 #endif
+        pInitDecCfg->socIdx = pstAttr->u8SocIdx;
 
         s32Ret = vdec_open(pInitDecCfg, &pChnHandle->pHandle);
         if (s32Ret != 0) {

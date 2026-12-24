@@ -2,6 +2,7 @@
 #define __VC_DRV_PROC_H__
 
 #include <linux/device.h>
+#include <linux/types.h>
 #ifdef PLATFORM_SOC
     #define PROC_PATH "soph/"
 #else //PLATFORM_PCIE
@@ -17,7 +18,6 @@
 #define VDEC_PROC_NAME PROC_PATH"vdec"
 #define VPUINFO_PROC_NAME PROC_PATH"vpuinfo"
 #define JPUINFO_PROC_NAME PROC_PATH"jpuinfo"
-#define VCBW_PROC_NAME PROC_PATH"vcbw"
 
 #define VIDEO_PROC_PERMS (0644)
 #define VIDEO_PROC_PARENT (NULL)
@@ -47,7 +47,11 @@ int rc_proc_init(struct device *dev);
 int rc_proc_deinit(void);
 int vdec_proc_init(struct device *dev);
 int vdec_proc_deinit(void);
-int vc_bw_init(struct device *dev);
+/* bring up the DDR bandwidth counters of chips 0..soc_cnt-1 */
+int vc_bw_init(int soc_cnt);
 void vc_bw_exit(void);
+/* sys_idx 0 = vesys (VE + JPG), 1..4 = vdsys0..3 (VD cores) of chip soc_idx */
+bool vc_bw_sys_dmbps(int soc_idx, int sys_idx, u32 *r_dmbps, u32 *w_dmbps);
+bool vc_bw_jpg_dmbps(int soc_idx, int core_idx, u32 *r_dmbps, u32 *w_dmbps);
 
 #endif /* __VC_DRV_PROC_H__ */

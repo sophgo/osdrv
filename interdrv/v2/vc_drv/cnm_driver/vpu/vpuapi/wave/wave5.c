@@ -241,10 +241,10 @@ RetCode Wave5VpuInit(Uint32 coreIdx, void* firmware, Uint32 size)
     originValue = vdi_read_top_register(coreIdx, TOP_ADDR_EXT);
     vdi_write_top_register(coreIdx, TOP_ADDR_EXT, (codeBase>>32) | originValue);
 #else
-    if (coreIdx == 0) {
+    if ((coreIdx % MAX_NUM_VPU_CORE_CHIP) == 0) {
         unsigned int *reg_addr = platform_ioremap(VE_TOP_EXT_ADDR, 4);
-        originValue = platform_readl(VE_TOP_EXT_ADDR, reg_addr);
-        platform_writel(VE_TOP_EXT_ADDR, reg_addr, (codeBase>>32) | originValue);
+        originValue = platform_readl(coreIdx/MAX_NUM_VPU_CORE_CHIP, VE_TOP_EXT_ADDR, reg_addr);
+        platform_writel(coreIdx/MAX_NUM_VPU_CORE_CHIP, VE_TOP_EXT_ADDR, reg_addr, (codeBase>>32) | originValue);
         platform_iounmap((void *)reg_addr);
     } else {
         vdi_fio_write_register(coreIdx, 0xFEC0, codeBase>>32);
@@ -1484,10 +1484,10 @@ RetCode Wave5VpuReInit(Uint32 coreIdx, void* firmware, Uint32 size)
         originValue = vdi_read_top_register(coreIdx, TOP_ADDR_EXT);
         vdi_write_top_register(coreIdx, TOP_ADDR_EXT, (codeBase>>32) | originValue);
 #else
-        if (coreIdx == 0) {
+        if ((coreIdx % MAX_NUM_VPU_CORE_CHIP) == 0) {
             unsigned int *reg_addr = platform_ioremap(VE_TOP_EXT_ADDR, 4);
-            originValue = platform_readl(VE_TOP_EXT_ADDR, reg_addr);
-            platform_writel(VE_TOP_EXT_ADDR, reg_addr, (codeBase>>32) | originValue);
+            originValue = platform_readl(coreIdx/MAX_NUM_VPU_CORE_CHIP, VE_TOP_EXT_ADDR, reg_addr);
+            platform_writel(coreIdx/MAX_NUM_VPU_CORE_CHIP, VE_TOP_EXT_ADDR, reg_addr, (codeBase>>32) | originValue);
             platform_iounmap((void *)reg_addr);
         } else {
             vdi_fio_write_register(coreIdx, 0xFEC0, codeBase>>32);

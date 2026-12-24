@@ -13,6 +13,11 @@ u32 get_diff_in_us(struct timespec64 t1, struct timespec64 t2);
 
 u32 get_pm_buf_mode(void);
 
+#ifdef PLATFORM_PCIE
+int drv_base_init(void);
+int drv_base_deinit(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

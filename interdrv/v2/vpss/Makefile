@@ -14,6 +14,12 @@ ccflags-y += -I$(PWD)/../include/common/uapi/
 ifeq ($(CHIP), cv84x6)
 ccflags-y += -DMEDIA_V3
 ccflags-y += -I$(PWD)/../include/chip/cv84x6/uapi/
+# kernel STACKPROTECTOR_PER_TASK: canary lives in sp_el0, external modules
+# need the sysreg guard flags (in-tree builds get them via KCFLAGS in arch Makefile)
+SP_GED_OFFSET := $(shell awk '{if ($$2 == "TSK_STACK_CANARY") print $$3;}' $(KERNEL_DIR)/include/generated/asm-offsets.h)
+ifneq ($(SP_GED_OFFSET),)
+ccflags-y += -mstack-protector-guard=sysreg -mstack-protector-guard-reg=sp_el0 -mstack-protector-guard-offset=$(SP_GED_OFFSET)
+endif
 endif
 ccflags-y += -I$(PWD)/../include/chip/$(CVIARCH_L)/uapi/
 ccflags-y += -I$(PWD)/../include/common/kapi/ -I$(PWD)/../include/chip/$(CVIARCH_L)/kapi/

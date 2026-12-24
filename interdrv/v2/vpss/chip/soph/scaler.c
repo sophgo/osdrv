@@ -15,49 +15,79 @@
 #include "emu/command.h"
 #else
 #include <linux/types.h>
-#include <linux/delay.h>
-
+#include <linux/io.h>
 #endif	// ENV_CVITEST
 
 #include "vpss_debug.h"
 #include "scaler.h"
 #include "vpss_common.h"
 #include "scaler_reg.h"
+
+#ifdef PLATFORM_PCIE
+#undef _reg_read
+#undef _reg_write
+#define _reg_read(addr)         vpss_reg_read((s)->bmdi, (addr))
+#define _reg_write(addr, data)  vpss_reg_write((s)->bmdi, (addr), (unsigned int)(data))
+#define _reg_write_mask(addr, mask, data) do { \
+	u32 __val = _reg_read(addr) & ~(mask); \
+	_reg_write(addr, __val | ((data) & (mask))); \
+} while (0)
+#else
 #include "reg.h"
 #include "cmdq.h"
-#include "ion.h"
-#include "vo_sys.h"
-#include "vi_sys.h"
-
-
-/****************************************************************************
- * Global parameters
- ****************************************************************************/
-static struct sclr_core_cfg g_sc_cfg[SCL_MAX_INST];
-static struct sclr_gop_cfg g_gop_cfg[SCL_MAX_INST][SCL_MAX_GOP_INST];
-static struct sclr_img_cfg g_img_cfg[SCL_MAX_INST];
-static struct sclr_cir_cfg g_cir_cfg[SCL_MAX_INST];
-static struct sclr_border_cfg g_bd_cfg[SCL_MAX_INST];
-static struct sclr_border_vpp_cfg g_bd_vpp_cfg[SCL_MAX_INST][BORDER_VPP_MAX];
-static struct sclr_odma_cfg g_odma_cfg[SCL_MAX_INST];
-static struct sclr_fbd_cfg g_fbd_cfg[SCL_MAX_INST];
-#ifdef MEDIA_V3
-static uintptr_t reg_base_vd0, reg_base_vd1, reg_base_vd2, reg_base_vd3, reg_base_vo;
-static uintptr_t vd_sys_reg_base[4], vo_sys_reg_base, ve_sys_reg_base, sysc_cap_reg_base;
-static u32 reset_mask[SCL_MAX_INST] = {BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(3)};
-static u32 sysc_cap_offset[SCL_MAX_INST] = {0x104, 0x108, 0x10c, 0x114, 0x118, 0x11c, 0x124, 0x128, 0x12c, 0x134, 0x138, 0x13c, 0x18c};
-static s8 sysc_cap_enable = 1;
-static u8 fbd_tile[VPSS_MAX] = {0};
-#else
-static uintptr_t reg_base_vi, reg_base_vd0, reg_base_vd1, reg_base_vo;
-static uintptr_t top_rst_reg_base, vi_sys_reg_base, vo_sys_reg_base;
-static u32 reset_mask[SCL_MAX_INST] = {BIT(16), BIT(17), BIT(18), BIT(19), BIT(10), BIT(11), BIT(14), BIT(15), BIT(4), BIT(5)};
-static u32 reset_apb_mask[4] = {BIT(11), BIT(12), BIT(13), BIT(14)}; //only vi apb reset bit pos differ in sw reset
 #endif
-static uintptr_t reg_base = 0;
+#include "ion.h"
+
 /****************************************************************************
  * Initial info
  ****************************************************************************/
+
+/* Per-device scaler state stays in struct scaler; register bases and
+ * sysc_cap_enable are chip-global (PCIe uses device-physical constants
+ * routed via bmdi; SoC has a single platform device). */
+#define g_sc_cfg        (s->sc_cfg)
+#define g_gop_cfg       (s->gop_cfg)
+#define g_img_cfg       (s->img_cfg)
+#define g_cir_cfg       (s->cir_cfg)
+#define g_bd_cfg        (s->bd_cfg)
+#define g_bd_vpp_cfg    (s->bd_vpp_cfg)
+#define g_odma_cfg      (s->odma_cfg)
+#define g_fbd_cfg       (s->fbd_cfg)
+#ifdef MEDIA_V3
+#define fbd_tile        (s->fbd_tile)
+#endif
+
+static uintptr_t reg_base;
+#ifdef MEDIA_V3
+static uintptr_t reg_base_vd0, reg_base_vd1, reg_base_vd2, reg_base_vd3, reg_base_vo;
+static uintptr_t vd_sys_reg_base[4], vo_sys_reg_base, sysc_cap_reg_base;
+#ifdef PLATFORM_PCIE
+static s8 sysc_cap_enable = 0;
+#else
+static s8 sysc_cap_enable = 1;
+#endif
+#else
+static uintptr_t reg_base_vi, reg_base_vd0, reg_base_vd1, reg_base_vo;
+static uintptr_t top_rst_reg_base, vi_sys_reg_base, vo_sys_reg_base;
+#endif
+
+#ifdef MEDIA_V3
+static const u32 reset_mask[SCL_MAX_INST] = {
+	BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3),
+	BIT(1), BIT(2), BIT(3), BIT(1), BIT(2), BIT(3), BIT(3)
+};
+static const u32 sysc_cap_offset[SCL_MAX_INST] = {
+	0x104, 0x108, 0x10c, 0x114, 0x118, 0x11c,
+	0x124, 0x128, 0x12c, 0x134, 0x138, 0x13c, 0x18c
+};
+#else
+static const u32 reset_mask[SCL_MAX_INST] = {
+	BIT(16), BIT(17), BIT(18), BIT(19), BIT(10),
+	BIT(11), BIT(14), BIT(15), BIT(4), BIT(5)
+};
+static const u32 reset_apb_mask[4] = {BIT(11), BIT(12), BIT(13), BIT(14)};
+#endif
+
 #define DEFINE_CSC_COEF0(a, b, c) \
 		.coef[0][0] = a, .coef[0][1] = b, .coef[0][2] = c,
 #define DEFINE_CSC_COEF1(a, b, c) \
@@ -437,14 +467,14 @@ static int scl_coef_bicubic_opencv[128][4] = {
 /****************************************************************************
  * Interfaces
  ****************************************************************************/
-#ifdef MEDIA_V3
+#if !defined(PLATFORM_PCIE) && defined(MEDIA_V3)
 void _reg_write_mask(uintptr_t addr, u32 mask, u32 data)
 {
 	u32 value;
 
-	value = readl_relaxed((void __iomem *)addr) & ~mask;
+	value = _reg_read(addr) & ~mask;
 	value |= (data & mask);
-	writel(value, (void __iomem *)addr);
+	_reg_write(addr, value);
 }
 #endif
 
@@ -464,9 +494,22 @@ void sclr_set_base_addr(void **base)
 #endif
 }
 
-void sclr_init_sys_top_addr(void)
+void sclr_init_sys_top_addr(struct scaler *s)
 {
 #ifdef MEDIA_V3
+#ifdef PLATFORM_PCIE
+	/* PCIE: bases stay device-physical, routed via _reg_read/_reg_write
+	 * through the BAR1 parts (vdsys0-3 17/19/20/21, vesys 16). */
+	vd_sys_reg_base[0] = REG_VD0_STS_BASE + 0x8;
+	vd_sys_reg_base[1] = REG_VD1_STS_BASE + 0x8;
+	vd_sys_reg_base[2] = REG_VD2_STS_BASE + 0x8;
+	vd_sys_reg_base[3] = REG_VD3_STS_BASE + 0x8;
+	if (sysc_cap_enable != 0) {
+		sysc_cap_reg_base = REG_SYSC_CAP_BASE;
+		_reg_write_mask(REG_VE_SYS_BASE + 0x8, BIT(8), BIT(8));
+	}
+	TRACE_VPSS(DBG_DEBUG, "vpss_d skip vo_sys axi rt (pcie, no BAR1 window)\n");
+#else
 	vd_sys_reg_base[0] = (uintptr_t)ioremap(REG_VD0_STS_BASE + 0x8, 0x4);
 	vd_sys_reg_base[1] = (uintptr_t)ioremap(REG_VD1_STS_BASE + 0x8, 0x4);
 	vd_sys_reg_base[2] = (uintptr_t)ioremap(REG_VD2_STS_BASE + 0x8, 0x4);
@@ -478,65 +521,68 @@ void sclr_init_sys_top_addr(void)
 				"sclr_init_sys_top_addr: sysc_cap_reg_base ioremap failed\n");
 			sysc_cap_enable = 0;
 		} else {
-			ve_sys_reg_base = (uintptr_t)ioremap(REG_VE_SYS_BASE + 0x8, 0x4);
-			_reg_write_mask(reg_base + ve_sys_reg_base, BIT(8), BIT(8));
+			uintptr_t ve_sys_reg_base = (uintptr_t)ioremap(REG_VE_SYS_BASE + 0x8, 0x4);
+			_reg_write_mask(ve_sys_reg_base, BIT(8), BIT(8));
 			iounmap((void *)ve_sys_reg_base);
 		}
 	}
+	vo_sys_reg_base = (uintptr_t)ioremap(REG_VO_SYS_BASE, 0x10);
+	_reg_write(vo_sys_reg_base + 0x0c, true);
+	TRACE_VPSS(DBG_DEBUG, "vpss_d set axi rt\n");
+#endif
 #else
 	top_rst_reg_base = (uintptr_t)ioremap(REG_TOP_RESET_BASE, 0x4);
 	vi_sys_reg_base = (uintptr_t)ioremap(REG_VI_STS_BASE, 0x8);
-#endif
 	vo_sys_reg_base = (uintptr_t)ioremap(REG_VO_SYS_BASE, 0x10);
-#ifdef MEDIA_V3
-	_reg_write(vo_sys_reg_base + 0x0c, true);
-	TRACE_VPSS(DBG_DEBUG, "vpss_d set axi rt\n");
 #endif
 }
 
 #ifdef MEDIA_V3
-u32 sclr_get_srsc_cap_value(u8 inst)
+u32 sclr_get_srsc_cap_value(struct scaler *s, u8 inst)
 {
 	u32 value;
 	if (sysc_cap_enable == 0)
 		return 0;
 	if (inst > VPSS_T11)
-		_reg_write_mask(reg_base + sysc_cap_reg_base + 0x4, BIT(3), BIT(3));
+		_reg_write_mask(sysc_cap_reg_base + 0x4, BIT(3), BIT(3));
 
-	value = _reg_read(reg_base + sysc_cap_reg_base + sysc_cap_offset[inst]);
+	value = _reg_read(sysc_cap_reg_base + sysc_cap_offset[inst]);
 
 	if (inst > VPSS_T11)
-		_reg_write_mask(reg_base + sysc_cap_reg_base + 0x4, BIT(3), 0);
+		_reg_write_mask(sysc_cap_reg_base + 0x4, BIT(3), 0);
 	return value;
 }
 
-void sclr_sysc_cap_enable(s8 value)
+void sclr_sysc_cap_enable(struct scaler *s, s8 value)
 {
 	sysc_cap_enable = value;
 }
 #endif
 
-void sclr_deinit_sys_top_addr(void)
+void sclr_deinit_sys_top_addr(struct scaler *s)
 {
-#ifdef MEDIA_V3
+#if defined(MEDIA_V3) && defined(PLATFORM_PCIE)
+	/* PCIE: nothing was ioremap'd; bases are device-physical. */
+#elif defined(MEDIA_V3)
 	iounmap((void *)vd_sys_reg_base[0]);
 	iounmap((void *)vd_sys_reg_base[1]);
 	iounmap((void *)vd_sys_reg_base[2]);
 	iounmap((void *)vd_sys_reg_base[3]);
 	if (sysc_cap_enable != 0)
 		iounmap((void *)sysc_cap_reg_base);
+	iounmap((void *)vo_sys_reg_base);
 #else
 	iounmap((void *)top_rst_reg_base);
 	iounmap((void *)vi_sys_reg_base);
-#endif
 	iounmap((void *)vo_sys_reg_base);
+#endif
 }
 
 /**
  * sclr_reg_force_up - trigger reg update by sw.
  *
  */
-void sclr_reg_force_up(u8 inst)
+void sclr_reg_force_up(struct scaler *s, u8 inst)
 {
 	_reg_write_mask(reg_base + REG_SCL_TOP_SHD(inst), BIT(0), BIT(0));
 }
@@ -546,7 +592,7 @@ void sclr_reg_force_up(u8 inst)
  *
  * @param cfg: scl-top's settings.
  */
-void sclr_top_set_cfg(u8 inst, bool sc_enable, bool fbd_enable)
+void sclr_top_set_cfg(struct scaler *s, u8 inst, bool sc_enable, bool fbd_enable)
 {
 	union sclr_top_cfg_01 cfg_01;
 	u8 qos_en = 0;
@@ -563,7 +609,7 @@ void sclr_top_set_cfg(u8 inst, bool sc_enable, bool fbd_enable)
 
 	cfg_01.b.qos_en = qos_en;
 	_reg_write(reg_base + REG_SCL_TOP_CFG1(inst), cfg_01.raw);
-	sclr_top_reg_done(inst);
+	sclr_top_reg_done(s, inst);
 }
 
 /**
@@ -571,12 +617,12 @@ void sclr_top_set_cfg(u8 inst, bool sc_enable, bool fbd_enable)
  *
  * @param cfg: sc's channels real-time settings.
  */
-void sclr_rt_set_cfg(u8 inst, union sclr_rt_cfg cfg)
+void sclr_rt_set_cfg(struct scaler *s, u8 inst, union sclr_rt_cfg cfg)
 {
 	_reg_write(reg_base + REG_SCL_TOP_AXI(inst), cfg.raw);
 }
 
-union sclr_rt_cfg sclr_rt_get_cfg(u8 inst)
+union sclr_rt_cfg sclr_rt_get_cfg(struct scaler *s, u8 inst)
 {
 	union sclr_rt_cfg cfg;
 
@@ -588,7 +634,7 @@ union sclr_rt_cfg sclr_rt_get_cfg(u8 inst)
  * sclr_top_reg_done - to mark all sc-reg valid for update.
  *
  */
-void sclr_top_reg_done(u8 inst)
+void sclr_top_reg_done(struct scaler *s, u8 inst)
 {
 	_reg_write_mask(reg_base + REG_SCL_TOP_CFG0(inst), BIT(31), BIT(31));
 	_reg_write_mask(reg_base + REG_SCL_IMG_CFG(inst), BIT(31), BIT(31));
@@ -597,22 +643,22 @@ void sclr_top_reg_done(u8 inst)
 	_reg_write_mask(reg_base + REG_SCL_TOP_CFG0(inst), BIT(0), BIT(0));
 }
 
-u8 sclr_top_pg_late_get_bus(u8 inst)
+u8 sclr_top_pg_late_get_bus(struct scaler *s, u8 inst)
 {
 	return (_reg_read(reg_base + REG_SCL_TOP_PG(inst)) >> 8) & 0xff;
 }
 
-void sclr_top_pg_late_clr(u8 inst)
+void sclr_top_pg_late_clr(struct scaler *s, u8 inst)
 {
 	_reg_write_mask(reg_base + REG_SCL_TOP_PG(inst), 0x0f0000, 0x80000);
 }
 
-void sclr_top_get_sb_default(struct sclr_top_sb_cfg *cfg)
+void sclr_top_get_sb_default(struct scaler *s, struct sclr_top_sb_cfg *cfg)
 {
 	memset(cfg, 0, sizeof(*cfg));
 }
 
-void sclr_top_set_src_share(u8 inst, bool is_share)
+void sclr_top_set_src_share(struct scaler *s, u8 inst, bool is_share)
 {
 	u32 val = is_share ? 0x1 : 0x0;
 
@@ -624,7 +670,7 @@ void sclr_top_set_src_share(u8 inst, bool is_share)
  *
  * @param inst: (0~3), the instance of scaler which want to be configured.
  */
-void sclr_update_coef(u8 inst, enum sclr_algorithm coef)
+void sclr_update_coef(struct scaler *s, u8 inst, enum sclr_algorithm coef)
 {
 	u8 i = 0;
 
@@ -688,7 +734,7 @@ void sclr_update_coef(u8 inst, enum sclr_algorithm coef)
 	g_sc_cfg[inst].coef = coef;
 }
 
-static void sclr_update_area_coef_unidir(u8 inst, u8 is_hor)
+static void sclr_update_area_coef_unidir(struct scaler *s, u8 inst, u8 is_hor)
 {
 	u8 i = 0;
 	u32 fac_13bit = 0, mask = 0x1, current_fac = g_sc_cfg[inst].fac.h_fac >> 10;
@@ -799,15 +845,15 @@ static void sclr_update_area_coef_unidir(u8 inst, u8 is_hor)
  *
  * @param inst: (0~3), the instance of scaler which want to be configured.
  */
-static void sclr_update_area_coef(u8 inst)
+static void sclr_update_area_coef(struct scaler *s, u8 inst)
 {
 	if (inst >= SCL_MAX_INST) {
 		TRACE_VPSS(DBG_ERR, "inst=%d err.\n", inst);
 		return;
 	}
 
-	sclr_update_area_coef_unidir(inst, 1);
-	sclr_update_area_coef_unidir(inst, 0);
+	sclr_update_area_coef_unidir(s, inst, 1);
+	sclr_update_area_coef_unidir(s, inst, 0);
 
 	g_sc_cfg[inst].coef = SCL_COEF_AREA;
 }
@@ -821,7 +867,7 @@ static void sclr_update_area_coef(u8 inst)
  * @param cir_bypass: if bypass circle-engine.
  * @param odma_bypass: if bypass odma-engine.
  */
-void sclr_set_cfg(u8 inst, bool sc_bypass, bool gop_bypass,
+void sclr_set_cfg(struct scaler *s, u8 inst, bool sc_bypass, bool gop_bypass,
 		  bool cir_bypass, bool odma_bypass)
 {
 	g_sc_cfg[inst].sc_bypass = sc_bypass;
@@ -838,7 +884,7 @@ void sclr_set_cfg(u8 inst, bool sc_bypass, bool gop_bypass,
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @return: scl_core's cfg
  */
-struct sclr_core_cfg *sclr_get_cfg(u8 inst)
+struct sclr_core_cfg *sclr_get_cfg(struct scaler *s, u8 inst)
 {
 	if (inst >= SCL_MAX_INST)
 		return NULL;
@@ -851,20 +897,21 @@ struct sclr_core_cfg *sclr_get_cfg(u8 inst)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param read_shadow: true(shadow); false(working)
  */
-static void sclr_reg_shadow_sel(u8 inst, bool read_shadow)
+static void sclr_reg_shadow_sel(struct scaler *s, u8 inst, bool read_shadow)
 {
 	_reg_write(reg_base + REG_SCL_SHD(inst), (read_shadow ? 0x0 : 0x2));
 }
 
-struct sclr_status sclr_get_status(u8 inst)
+struct sclr_status sclr_get_status(struct scaler *s, u8 inst)
 {
-	struct sclr_status status;
+	union {
+		struct sclr_status status;
+		u32 raw;
+	} u;
 
-	u32 tmp = _reg_read(reg_base + REG_SCL_STATUS(inst));
+	u.raw = _reg_read(reg_base + REG_SCL_STATUS(inst));
 
-	memcpy(&status, &tmp, sizeof(tmp));
-
-	return status;
+	return u.status;
 }
 
 /**
@@ -873,7 +920,7 @@ struct sclr_status sclr_get_status(u8 inst)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param src_rect: size of input-src
  */
-void sclr_set_input_size(u8 inst, struct sclr_size src_rect, bool update)
+void sclr_set_input_size(struct scaler *s, u8 inst, struct sclr_size src_rect, bool update)
 {
 	_reg_write(reg_base + REG_SCL_SRC_SIZE(inst),
 		   ((src_rect.h - 1) << 16) | (src_rect.w - 1));
@@ -888,7 +935,7 @@ void sclr_set_input_size(u8 inst, struct sclr_size src_rect, bool update)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param crop_rect: to specify pos/size of crop
  */
-void sclr_set_crop(u8 inst, struct sclr_rect crop_rect, bool is_update)
+void sclr_set_crop(struct scaler *s, u8 inst, struct sclr_rect crop_rect, bool is_update)
 {
 	_reg_write(reg_base + REG_SCL_CROP_OFFSET(inst),
 		   (crop_rect.y << 16) | crop_rect.x);
@@ -904,7 +951,7 @@ void sclr_set_crop(u8 inst, struct sclr_rect crop_rect, bool is_update)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param src_rect: size of output-src
  */
-void sclr_set_output_size(u8 inst, struct sclr_size size)
+void sclr_set_output_size(struct scaler *s, u8 inst, struct sclr_size size)
 {
 	_reg_write(reg_base + REG_SCL_OUT_SIZE(inst),
 		   ((size.h - 1) << 16) | (size.w - 1));
@@ -913,7 +960,7 @@ void sclr_set_output_size(u8 inst, struct sclr_size size)
 
 }
 
-void sclr_set_scale_mir(u8 inst, bool enable)
+void sclr_set_scale_mir(struct scaler *s, u8 inst, bool enable)
 {
 	u32 tmp = 0;
 
@@ -930,7 +977,7 @@ void sclr_set_scale_mir(u8 inst, bool enable)
  * @param h_ph: initial horizontal phase
  * @param v_ph: initial vertical phase
  */
-void sclr_set_scale_phase(u8 inst, u32 h_ph, u32 v_ph)
+void sclr_set_scale_phase(struct scaler *s, u8 inst, u32 h_ph, u32 v_ph)
 {
 	_reg_write(reg_base + REG_SCL_SC_H_INI_PH(inst), h_ph);
 	_reg_write(reg_base + REG_SCL_SC_V_INI_PH(inst), v_ph);
@@ -945,13 +992,12 @@ void sclr_set_scale_phase(u8 inst, u32 h_ph, u32 v_ph)
  *					 In cb mode, use it's own coeff rather than ones update by sclr_update_coef().
  * @param update: update parameter or not
  */
-static void sclr_set_scale_mode(u8 inst, bool mir_enable, bool cb_enable, bool update)
+static void sclr_set_scale_mode(struct scaler *s, u8 inst, bool mir_enable, bool cb_enable, bool update)
 {
 		u32 tmp = 0;
 
 		if (update) {
 				g_sc_cfg[inst].sc.mir_enable = mir_enable;
-				//g_sc_cfg[inst].sc.cb_enable = cb_enable;
 		}
 
 		// mir/cb isn't suggested to enable together
@@ -970,7 +1016,7 @@ static void sclr_set_scale_mode(u8 inst, bool mir_enable, bool cb_enable, bool u
  *
  * @param inst: (0~3), the instance of scaler which want to be configured.
  */
-void sclr_set_scale(u8 inst)
+void sclr_set_scale(struct scaler *s, u8 inst)
 {
 	u64 fix_fac;
 	struct sclr_fac_cfg fac;
@@ -998,7 +1044,7 @@ void sclr_set_scale(u8 inst)
 		}
 		is_fac_over4 |= (fac.h_fac >= (4 << 13));
 		is_fac_over4 |= (fac.v_fac >= (4 << 13));
-		sclr_set_scale_mode(inst, g_sc_cfg[inst].sc.mir_enable, is_fac_over4, true);
+		sclr_set_scale_mode(s, inst, g_sc_cfg[inst].sc.mir_enable, is_fac_over4, true);
 	} else {
 		// scale_x, 8.23
 		fix_fac = (u64)(g_sc_cfg[inst].sc.crop.w) << 23;
@@ -1011,7 +1057,7 @@ void sclr_set_scale(u8 inst)
 			fac.v_fac = g_sc_cfg[inst].sc.fac.v_fac;
 		}
 		//23bit open
-		sclr_set_scale_mode(inst, true, false, true);
+		sclr_set_scale_mode(s, inst, true, false, true);
 		_reg_write_mask(reg_base + REG_SCL_SC_CFG(inst), 0xc00, 0xc00);
 		if(g_sc_cfg[inst].sc.algorithm != SCL_COEF_NEAREST){
 			fac.h_pos = (fac.h_fac >= (1 << 23)) ?
@@ -1048,10 +1094,10 @@ void sclr_set_scale(u8 inst)
 	_reg_write_mask(reg_base + REG_SCL_SC_H_CFG(inst), 0x7fffffff, fac.h_fac);
 	_reg_write_mask(reg_base + REG_SCL_SC_V_CFG(inst), 0x7fffffff, fac.v_fac);
 	g_sc_cfg[inst].sc.fac = fac;
-	sclr_set_scale_phase(inst, fac.h_pos, fac.v_pos);
+	sclr_set_scale_phase(s, inst, fac.h_pos, fac.v_pos);
 }
 
-union sclr_intr sclr_get_intr_mask(u8 inst)
+union sclr_intr sclr_get_intr_mask(struct scaler *s, u8 inst)
 {
 	union sclr_intr intr_mask;
 
@@ -1066,7 +1112,7 @@ union sclr_intr sclr_get_intr_mask(u8 inst)
  *
  * @param intr_mask: On/Off ctrl of the interrupt.
  */
-void sclr_set_intr_mask(u8 inst, union sclr_intr intr_mask)
+void sclr_set_intr_mask(struct scaler *s, u8 inst, union sclr_intr intr_mask)
 {
 	_reg_write(reg_base + REG_SCL_TOP_INTR_MASK(inst), intr_mask.raw);
 }
@@ -1077,7 +1123,7 @@ void sclr_set_intr_mask(u8 inst, union sclr_intr intr_mask)
  *
  * @param intr_mask: On/Off ctrl of the interrupt.
  */
-void sclr_intr_ctrl(u8 inst, union sclr_intr intr_mask)
+void sclr_intr_ctrl(struct scaler *s, u8 inst, union sclr_intr intr_mask)
 {
 	_reg_write(reg_base + REG_SCL_TOP_INTR_ENABLE(inst), intr_mask.raw);
 }
@@ -1088,7 +1134,7 @@ void sclr_intr_ctrl(u8 inst, union sclr_intr intr_mask)
  *
  * @param intr_mask: On/Off ctrl of the interrupt.
  */
-void sclr_intr_clr(u8 inst, union sclr_intr intr_mask)
+void sclr_intr_clr(struct scaler *s, u8 inst, union sclr_intr intr_mask)
 {
 	_reg_write(reg_base + REG_SCL_TOP_INTR_STATUS(inst), intr_mask.raw);
 	if(g_fbd_cfg[inst].enable){
@@ -1102,7 +1148,7 @@ void sclr_intr_clr(u8 inst, union sclr_intr intr_mask)
  *
  * @return: The interrupt's status
  */
-union sclr_intr sclr_intr_status(u8 inst)
+union sclr_intr sclr_intr_status(struct scaler *s, u8 inst)
 {
 	union sclr_intr status;
 
@@ -1119,7 +1165,7 @@ union sclr_intr sclr_intr_status(u8 inst)
  * @param img_inst: (0~1), the instance of img-in which want to be configured.
  * @param cfg: img's settings.
  */
-void sclr_img_set_cfg(u8 img_inst, struct sclr_img_cfg *cfg)
+void sclr_img_set_cfg(struct scaler *s, u8 img_inst, struct sclr_img_cfg *cfg)
 {
 	enum sclr_format in_fmt = cfg->fmt;
 	u8 y_buf_thre = 0x80;
@@ -1140,23 +1186,23 @@ void sclr_img_set_cfg(u8 img_inst, struct sclr_img_cfg *cfg)
 	_reg_write_mask(reg_base + REG_SCL_IMG_FIFO_THR(img_inst), 0xff00ff, ((cfg->fifo_c) << 16 | (cfg->fifo_y)));
 	_reg_write_mask(reg_base + REG_SCL_IMG_OUTSTANDING(img_inst), 0xf, cfg->outstanding);
 */
-	sclr_img_set_mem(img_inst, &cfg->mem, true);
+	sclr_img_set_mem(s, img_inst, &cfg->mem, true);
 
 	if (cfg->src == SCL_INPUT_ISP && !(g_fbd_cfg[img_inst].enable))
-		sclr_img_set_trig(img_inst, SCL_IMG_TRIG_SRC_ISP);
+		sclr_img_set_trig(s, img_inst, SCL_IMG_TRIG_SRC_ISP);
 	else if (cfg->src == SCL_INPUT_MEM)
-		sclr_img_set_trig(img_inst, SCL_IMG_TRIG_SRC_SW);
+		sclr_img_set_trig(s, img_inst, SCL_IMG_TRIG_SRC_SW);
 	else if (cfg->src == SCL_INPUT_SHARE)
-		sclr_img_set_trig(img_inst, SCL_IMG_TRIG_SRC_ISP);
+		sclr_img_set_trig(s, img_inst, SCL_IMG_TRIG_SRC_ISP);
 
 	if (cfg->csc == SCL_CSC_NONE) {
-		sclr_img_csc_en(img_inst, false);
+		sclr_img_csc_en(s, img_inst, false);
 	} else {
-		sclr_img_csc_en(img_inst, true);
-		sclr_img_set_csc(img_inst, &csc_mtrx[cfg->csc]);
+		sclr_img_csc_en(s, img_inst, true);
+		sclr_img_set_csc(s, img_inst, &csc_mtrx[cfg->csc]);
 	}
 
-	sclr_img_dup2fancy_bypass(img_inst, cfg->dup2fancy_enable);
+	sclr_img_dup2fancy_bypass(s, img_inst, cfg->dup2fancy_enable);
 
 	g_img_cfg[img_inst] = *cfg;
 }
@@ -1167,7 +1213,7 @@ void sclr_img_set_cfg(u8 img_inst, struct sclr_img_cfg *cfg)
  * @param inst: (0~1), the instance of img-in which want to be configured.
  * @param trig_src: img's src of job_start.
  */
-void sclr_img_set_trig(u8 inst, enum sclr_img_trig_src trig_src)
+void sclr_img_set_trig(struct scaler *s, u8 inst, enum sclr_img_trig_src trig_src)
 {
 	u32 mask = BIT(13) | BIT(9);
 	u32 val = 0;
@@ -1193,7 +1239,7 @@ void sclr_img_set_trig(u8 inst, enum sclr_img_trig_src trig_src)
  * @param inst: 0~7
  * @return: scl_img's cfg
  */
-struct sclr_img_cfg *sclr_img_get_cfg(u8 inst)
+struct sclr_img_cfg *sclr_img_get_cfg(struct scaler *s, u8 inst)
 {
 	if (inst >= VPSS_MAX)
 		return NULL;
@@ -1206,7 +1252,7 @@ struct sclr_img_cfg *sclr_img_get_cfg(u8 inst)
  * @param inst: 0~7
  * @return: scl_3fbd's cfg
  */
-struct sclr_fbd_cfg *sclr_fbd_get_cfg(u8 inst)
+struct sclr_fbd_cfg *sclr_fbd_get_cfg(struct scaler *s, u8 inst)
 {
 	if (inst >= VPSS_MAX)
 		return NULL;
@@ -1218,7 +1264,7 @@ struct sclr_fbd_cfg *sclr_fbd_get_cfg(u8 inst)
  *
  * @param read_shadow: true(shadow); false(working)
  */
-void sclr_img_reg_shadow_sel(u8 inst, bool read_shadow)
+void sclr_img_reg_shadow_sel(struct scaler *s, u8 inst, bool read_shadow)
 {
 	_reg_write(reg_base + REG_SCL_IMG_SHD(inst), (read_shadow ? 0x0 : 0x4));
 }
@@ -1229,7 +1275,7 @@ void sclr_img_reg_shadow_sel(u8 inst, bool read_shadow)
  * @param mask: true(mask); false(unmask)
  * @return: mask status before this modification.
  */
-bool sclr_img_reg_shadow_mask(u8 inst, bool mask)
+bool sclr_img_reg_shadow_mask(struct scaler *s, u8 inst, bool mask)
 {
 	bool is_masked = (_reg_read(reg_base + REG_SCL_IMG_SHD(inst)) & BIT(1));
 
@@ -1240,7 +1286,7 @@ bool sclr_img_reg_shadow_mask(u8 inst, bool mask)
 	return is_masked;
 }
 #ifndef MEDIA_V3
-static void vpss_v_sw_top_reset(u8 inst)
+static void vpss_v_sw_top_reset(struct scaler *s, u8 inst)
 {
 	_reg_write_mask(vi_sys_reg_base, reset_mask[inst], reset_mask[inst]);// sw reset
 	_reg_write_mask(vi_sys_reg_base + 0x4, reset_apb_mask[inst], reset_apb_mask[inst]);// apb reset
@@ -1250,7 +1296,7 @@ static void vpss_v_sw_top_reset(u8 inst)
 	return;
 }
 #endif
-static void vpss_d_sw_top_reset(u8 inst)
+static void vpss_d_sw_top_reset(struct scaler *s, u8 inst)
 {
 	_reg_write_mask(vo_sys_reg_base, reset_mask[inst], reset_mask[inst]);// sw reset
 	_reg_write_mask(vo_sys_reg_base + 0x4, reset_mask[inst], reset_mask[inst]);// apb reset
@@ -1260,7 +1306,7 @@ static void vpss_d_sw_top_reset(u8 inst)
 	return;
 }
 
-static void vpss_t_sw_top_reset(u8 inst)
+static void vpss_t_sw_top_reset(struct scaler *s, u8 inst)
 {
 #ifdef MEDIA_V3
 	_reg_write_mask(vd_sys_reg_base[(inst/3)], reset_mask[inst], reset_mask[inst]);
@@ -1272,28 +1318,28 @@ static void vpss_t_sw_top_reset(u8 inst)
 	return;
 }
 
-void sclr_vpss_sw_top_reset(u8 inst)
+void sclr_vpss_sw_top_reset(struct scaler *s, u8 inst)
 {
 #ifdef MEDIA_V3
 	if(inst <= VPSS_T11) {
 		fbd_tile[inst] = 0;
 #else
 	if(inst <= VPSS_V3)
-		vpss_v_sw_top_reset(inst);
+		vpss_v_sw_top_reset(s, inst);
 	else if(inst <= VPSS_T3) {
 #endif
-		vpss_t_sw_top_reset(inst);
+		vpss_t_sw_top_reset(s, inst);
 		_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), BIT(2)); // fbd reset
 		_reg_write_mask(reg_base + REG_SCL_MAP_CONV_CTRL(inst), BIT(2), 0); // fbd init
 	} else
-		vpss_d_sw_top_reset(inst);
+		vpss_d_sw_top_reset(s, inst);
 
-	sclr_ctrl_init(inst, false);
+	sclr_ctrl_init(s, inst, false);
 
 	TRACE_VPSS(DBG_DEBUG, "reset(%d)\n", inst);
 }
 
-void sclr_img_start(u8 inst)
+void sclr_img_start(struct scaler *s, u8 inst)
 {
 	_reg_write_mask(reg_base + REG_SCL_IMG_DBG(inst), 0x00040000, BIT(18)); // img reset
 	_reg_write_mask(reg_base + REG_SCL_TOP_IMG_CTRL(inst), BIT(1), BIT(1)); // sc start
@@ -1303,9 +1349,9 @@ void sclr_img_start(u8 inst)
 	}
 }
 
-void sclr_slave_ready(u8 inst)
+void sclr_slave_ready(struct scaler *s, u8 inst)
 {
-	sclr_reg_force_up(inst);
+	sclr_reg_force_up(s, inst);
 }
 
 /**
@@ -1314,7 +1360,7 @@ void sclr_slave_ready(u8 inst)
  * @param inst: 0~1
  * @param fmt: scl_img's input format
  */
-void sclr_img_set_fmt(u8 inst, enum sclr_format fmt)
+void sclr_img_set_fmt(struct scaler *s, u8 inst, enum sclr_format fmt)
 {
 	_reg_write_mask(reg_base + REG_SCL_IMG_CFG(inst), 0x000000f0, fmt << 4);
 
@@ -1326,7 +1372,7 @@ void sclr_img_set_fmt(u8 inst, enum sclr_format fmt)
  *
  * @param mem: mem settings for img
  */
-void sclr_img_set_mem(u8 inst, struct sclr_mem *mem, bool update)
+void sclr_img_set_mem(struct scaler *s, u8 inst, struct sclr_mem *mem, bool update)
 {
 	_reg_write(reg_base + REG_SCL_IMG_OFFSET(inst),
 		   (mem->start_y << 16) | mem->start_x);
@@ -1335,7 +1381,7 @@ void sclr_img_set_mem(u8 inst, struct sclr_mem *mem, bool update)
 	_reg_write(reg_base + REG_SCL_IMG_PITCH_Y(inst), mem->pitch_y);
 	_reg_write(reg_base + REG_SCL_IMG_PITCH_C(inst), mem->pitch_c);
 
-	sclr_img_set_addr(inst, mem->addr0, mem->addr1, mem->addr2);
+	sclr_img_set_addr(s, inst, mem->addr0, mem->addr1, mem->addr2);
 
 	if (update)
 		g_img_cfg[inst].mem = *mem;
@@ -1348,7 +1394,7 @@ void sclr_img_set_mem(u8 inst, struct sclr_mem *mem, bool update)
  * @param addr1: address of planar1
  * @param addr2: address of planar2
  */
-void sclr_img_set_addr(u8 inst, u64 addr0, u64 addr1, u64 addr2)
+void sclr_img_set_addr(struct scaler *s, u8 inst, u64 addr0, u64 addr1, u64 addr2)
 {
 	_reg_write(reg_base + REG_SCL_IMG_ADDR0_L(inst), addr0);
 	_reg_write(reg_base + REG_SCL_IMG_ADDR0_H(inst), addr0 >> 32);
@@ -1362,7 +1408,7 @@ void sclr_img_set_addr(u8 inst, u64 addr0, u64 addr1, u64 addr2)
 	g_img_cfg[inst].mem.addr2 = addr2;
 }
 
-void sclr_img_csc_en(u8 inst, bool enable)
+void sclr_img_csc_en(struct scaler *s, u8 inst, bool enable)
 {
 	_reg_write_mask(reg_base + REG_SCL_IMG_CFG(inst), BIT(12),
 			enable ? BIT(12) : 0);
@@ -1374,7 +1420,7 @@ void sclr_img_csc_en(u8 inst, bool enable)
  * @param inst: (0~1)
  * @param cfg: The settings for CSC
  */
-void sclr_img_set_csc(u8 inst, struct sclr_csc_matrix *cfg)
+void sclr_img_set_csc(struct scaler *s, u8 inst, struct sclr_csc_matrix *cfg)
 {
 	_reg_write(reg_base + REG_SCL_IMG_CSC_COEF0(inst),
 		   (cfg->coef[0][1] << 16) | cfg->coef[0][0]);
@@ -1392,7 +1438,7 @@ void sclr_img_set_csc(u8 inst, struct sclr_csc_matrix *cfg)
 		   (cfg->add[2] << 16) | (cfg->add[1] << 8) | cfg->add[0]);
 }
 
-union sclr_img_dbg_status sclr_img_get_dbg_status(u8 inst, bool clr)
+union sclr_img_dbg_status sclr_img_get_dbg_status(struct scaler *s, u8 inst, bool clr)
 {
 	union sclr_img_dbg_status status;
 
@@ -1409,19 +1455,19 @@ union sclr_img_dbg_status sclr_img_get_dbg_status(u8 inst, bool clr)
 	return status;
 }
 
-void sclr_img_checksum_en(u8 inst, bool enable)
+void sclr_img_checksum_en(struct scaler *s, u8 inst, bool enable)
 {
 	_reg_write_mask(reg_base + REG_SCL_IMG_CHECKSUM0(inst), BIT(31),
 					enable ? BIT(31) : 0);
 }
 
-void sclr_img_get_checksum_status(u8 inst, struct sclr_img_checksum_status *status)
+void sclr_img_get_checksum_status(struct scaler *s, u8 inst, struct sclr_img_checksum_status *status)
 {
 	status->checksum_base.raw = _reg_read(reg_base + REG_SCL_IMG_CHECKSUM0(inst));
 	status->axi_read_data = _reg_read(reg_base + REG_SCL_IMG_CHECKSUM1(inst));
 }
 
-int sclr_img_validate_cb_cfg(struct sclr_img_in_sb_cfg *cfg)
+int sclr_img_validate_cb_cfg(struct scaler *s, struct sclr_img_in_sb_cfg *cfg)
 {
 	/* 0 : disable, 1 : free-run mode, 2 : frame base mode */
 	if (cfg->sb_mode > 2)
@@ -1434,22 +1480,18 @@ int sclr_img_validate_cb_cfg(struct sclr_img_in_sb_cfg *cfg)
 	return 0;
 }
 
-void sclr_img_get_sb_default(struct sclr_img_in_sb_cfg *cfg)
+void sclr_img_get_sb_default(struct scaler *s, struct sclr_img_in_sb_cfg *cfg)
 {
 	memset(cfg, 0, sizeof(*cfg));
-	//cfg->mode = 0;	// disable
-	//cfg->size = 0;	// 64 line
 	cfg->sb_nb = 3;
 	cfg->sb_sw_rptr = 0;
-	//cfg->set_str = 0;
-	//cfg->sw_clr = 0;
 }
 
 /**
  * sclr_img_dup2fancy_bypass - dup2fancy bypass
  *
  */
-void sclr_img_dup2fancy_bypass(u8 inst, bool enable)
+void sclr_img_dup2fancy_bypass(struct scaler *s, u8 inst, bool enable)
 {
 	//default 0: enable dup2fancy   1: disable dup2fancy
 	_reg_write_mask(reg_base + REG_SCL_IMG_DUP2FANCY(inst), BIT(0),
@@ -1468,7 +1510,7 @@ void sclr_img_dup2fancy_bypass(u8 inst, bool enable)
  *	tile passes set it to false, so that the frame's settings survive for
  *	the tile which comes next.
  */
-void sclr_cir_set_cfg(u8 inst, struct sclr_cir_cfg *cfg, bool update)
+void sclr_cir_set_cfg(struct scaler *s, u8 inst, struct sclr_cir_cfg *cfg, bool update)
 {
 	if (cfg->mode == SCL_CIR_DISABLE) {
 		_reg_write_mask(reg_base + REG_SCL_CFG(inst), 0x20, 0x20);
@@ -1500,7 +1542,7 @@ void sclr_cir_set_cfg(u8 inst, struct sclr_cir_cfg *cfg, bool update)
  *
  * @param inst: (0~3), the instance of scaler which want to be configured.
  */
-struct sclr_cir_cfg *sclr_cir_get_cfg(u8 inst)
+struct sclr_cir_cfg *sclr_cir_get_cfg(struct scaler *s, u8 inst)
 {
 	if (inst < SCL_MAX_INST)
 		return &g_cir_cfg[inst];
@@ -1517,7 +1559,7 @@ struct sclr_cir_cfg *sclr_cir_get_cfg(u8 inst)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param cfg: new border config
  */
-void sclr_border_set_cfg(u8 inst, struct sclr_border_cfg *cfg)
+void sclr_border_set_cfg(struct scaler *s, u8 inst, struct sclr_border_cfg *cfg)
 {
 	if ((g_sc_cfg[inst].sc.dst.w + cfg->start.x) >
 		g_odma_cfg[inst].mem.width) {
@@ -1540,7 +1582,7 @@ void sclr_border_set_cfg(u8 inst, struct sclr_border_cfg *cfg)
 	g_bd_cfg[inst] = *cfg;
 }
 
-void sclr_border_vpp_set_cfg(u8 inst, u8 border_idx, struct sclr_border_vpp_cfg *cfg, bool update)
+void sclr_border_vpp_set_cfg(struct scaler *s, u8 inst, u8 border_idx, struct sclr_border_vpp_cfg *cfg, bool update)
 {
 	if(cfg->inside_start.x > cfg->inside_end.x || cfg->inside_start.y > cfg->inside_end.y){
 		TRACE_VPSS(DBG_WARN, "[sc%d] border_idx(%d), inside(%d %d %d %d)\n", inst, border_idx,
@@ -1563,7 +1605,7 @@ void sclr_border_vpp_set_cfg(u8 inst, u8 border_idx, struct sclr_border_vpp_cfg 
 		g_bd_vpp_cfg[inst][border_idx] = *cfg;
 }
 
-struct sclr_border_vpp_cfg * sclr_border_vpp_get_cfg(u8 inst, u8 border_idx)
+struct sclr_border_vpp_cfg * sclr_border_vpp_get_cfg(struct scaler *s, u8 inst, u8 border_idx)
 {
 	if (inst >= SCL_MAX_INST)
 		return NULL;
@@ -1576,7 +1618,7 @@ struct sclr_border_vpp_cfg * sclr_border_vpp_get_cfg(u8 inst, u8 border_idx)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @return: scl_border's cfg
  */
-struct sclr_border_cfg *sclr_border_get_cfg(u8 inst)
+struct sclr_border_cfg *sclr_border_get_cfg(struct scaler *s, u8 inst)
 {
 	if (inst >= SCL_MAX_INST)
 		return NULL;
@@ -1593,15 +1635,15 @@ struct sclr_border_cfg *sclr_border_get_cfg(u8 inst)
  * @param burst: dma's burst length
  * @param fmt: dma's format
  */
-void sclr_odma_set_cfg(u8 inst, struct sclr_odma_cfg *cfg)
+void sclr_odma_set_cfg(struct scaler *s, u8 inst, struct sclr_odma_cfg *cfg)
 {
 	enum sclr_format odma_fmt = cfg->fmt;
 
 	_reg_write(reg_base + REG_SCL_ODMA_CFG(inst),
 		   (cfg->flip << 16) |	(odma_fmt << 8) | cfg->burst | BIT(1));
 
-	sclr_odma_set_mem(inst, &cfg->mem);
-	sclr_ctrl_set_output(inst, &cfg->csc_cfg, cfg->fmt);
+	sclr_odma_set_mem(s, inst, &cfg->mem);
+	sclr_ctrl_set_output(s, inst, &cfg->csc_cfg, cfg->fmt);
 
 	g_odma_cfg[inst] = *cfg;
 }
@@ -1612,7 +1654,7 @@ void sclr_odma_set_cfg(u8 inst, struct sclr_odma_cfg *cfg)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @return: scl_odma's cfg
  */
-struct sclr_odma_cfg *sclr_odma_get_cfg(u8 inst)
+struct sclr_odma_cfg *sclr_odma_get_cfg(struct scaler *s, u8 inst)
 {
 	if (inst >= SCL_MAX_INST)
 		return NULL;
@@ -1625,7 +1667,7 @@ struct sclr_odma_cfg *sclr_odma_get_cfg(u8 inst)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param fmt: scl_odma's output format
  */
-void sclr_odma_set_fmt(u8 inst, enum sclr_format fmt)
+void sclr_odma_set_fmt(struct scaler *s, u8 inst, enum sclr_format fmt)
 {
 	u32 tmp = fmt << 8;
 
@@ -1641,7 +1683,7 @@ void sclr_odma_set_fmt(u8 inst, enum sclr_format fmt)
  *
  * @param mem: mem settings for odma
  */
-void sclr_odma_set_mem(u8 inst, struct sclr_mem *mem)
+void sclr_odma_set_mem(struct scaler *s, u8 inst, struct sclr_mem *mem)
 {
 	_reg_write(reg_base + REG_SCL_ODMA_OFFSET_X(inst), mem->start_x);
 	_reg_write(reg_base + REG_SCL_ODMA_OFFSET_Y(inst), mem->start_y);
@@ -1650,7 +1692,7 @@ void sclr_odma_set_mem(u8 inst, struct sclr_mem *mem)
 	_reg_write(reg_base + REG_SCL_ODMA_PITCH_Y(inst), mem->pitch_y);
 	_reg_write(reg_base + REG_SCL_ODMA_PITCH_C(inst), mem->pitch_c);
 
-	sclr_odma_set_addr(inst, mem->addr0, mem->addr1, mem->addr2);
+	sclr_odma_set_addr(s, inst, mem->addr0, mem->addr1, mem->addr2);
 
 	g_odma_cfg[inst].mem = *mem;
 }
@@ -1662,7 +1704,7 @@ void sclr_odma_set_mem(u8 inst, struct sclr_mem *mem)
  * @param addr1: address of planar1
  * @param addr2: address of planar2
  */
-void sclr_odma_set_addr(u8 inst, u64 addr0, u64 addr1, u64 addr2)
+void sclr_odma_set_addr(struct scaler *s, u8 inst, u64 addr0, u64 addr1, u64 addr2)
 {
 	_reg_write(reg_base + REG_SCL_ODMA_ADDR0_L(inst), addr0);
 	_reg_write(reg_base + REG_SCL_ODMA_ADDR0_H(inst), addr0 >> 32);
@@ -1676,7 +1718,7 @@ void sclr_odma_set_addr(u8 inst, u64 addr0, u64 addr1, u64 addr2)
 	g_odma_cfg[inst].mem.addr2 = addr2;
 }
 
-union sclr_odma_dbg_status sclr_odma_get_dbg_status(u8 inst)
+union sclr_odma_dbg_status sclr_odma_get_dbg_status(struct scaler *s, u8 inst)
 {
 	union sclr_odma_dbg_status status;
 
@@ -1691,13 +1733,11 @@ union sclr_odma_dbg_status sclr_odma_get_dbg_status(u8 inst)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param cfg: The settings for CSC
  */
-void sclr_set_csc_ctrl(u8 inst, struct sclr_csc_cfg *cfg)
+void sclr_set_csc_ctrl(struct scaler *s, u8 inst, struct sclr_csc_cfg *cfg)
 {
 	u32 tmp = 0;
 
 	if(cfg->datatype != SCL_DATATYPE_DISABLE){
-		// tmp |= BIT(11) | BIT(1) | BIT(0);
-		// sclr_set_csc(inst, &csc_mtrx[SCL_CSC_DATATYPE]);
 		tmp |= BIT(1);
 	}
 
@@ -1710,7 +1750,7 @@ void sclr_set_csc_ctrl(u8 inst, struct sclr_csc_cfg *cfg)
 			tmp |= BIT(5);
 		if (!cfg->work_on_border)
 			tmp |= BIT(9);
-		sclr_set_csc(inst, &csc_mtrx[SCL_CSC_NONE]);
+		sclr_set_csc(s, inst, &csc_mtrx[SCL_CSC_NONE]);
 	} else if (cfg->mode == SCL_OUT_QUANT) {
 		tmp |= (cfg->quant_round << 2) | BIT(1) | BIT(0);
 		if (!cfg->work_on_border)
@@ -1720,16 +1760,15 @@ void sclr_set_csc_ctrl(u8 inst, struct sclr_csc_cfg *cfg)
 		if(cfg->datatype == SCL_DATATYPE_BF16)
 			if (cfg->quant_border_type == SCL_QUANT_BORDER_TYPE_127)
 				tmp |= BIT(10);
-		sclr_set_quant(inst, &cfg->quant_form);
+		sclr_set_quant(s, inst, &cfg->quant_form);
 	} else if (cfg->mode == SCL_OUT_CONVERT_TO) {
 		tmp |= BIT(11) | BIT(1) | BIT(0);
-		sclr_set_csc(inst, &csc_mtrx[SCL_CSC_DATATYPE]);
-		sclr_set_convert_to(inst, &cfg->convert_to_cfg);
+		sclr_set_csc(s, inst, &csc_mtrx[SCL_CSC_DATATYPE]);
+		sclr_set_convert_to(s, inst, &cfg->convert_to_cfg);
 	} else if (cfg->mode == SCL_OUT_CSC){
 		tmp |= BIT(0);
 		if (!cfg->work_on_border)
 			tmp |= BIT(8);
-		// sclr_set_csc(inst, &csc_mtrx[cfg->csc_type]);
 	} else
 		if (!cfg->work_on_border)
 			tmp |= BIT(8);
@@ -1751,7 +1790,7 @@ void sclr_set_csc_ctrl(u8 inst, struct sclr_csc_cfg *cfg)
 	g_odma_cfg[inst].csc_cfg = *cfg;
 }
 
-struct sclr_csc_cfg *sclr_get_csc_ctrl(u8 inst)
+struct sclr_csc_cfg *sclr_get_csc_ctrl(struct scaler *s, u8 inst)
 {
 	if (inst < SCL_MAX_INST)
 		return &g_odma_cfg[inst].csc_cfg;
@@ -1765,7 +1804,7 @@ struct sclr_csc_cfg *sclr_get_csc_ctrl(u8 inst)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param cfg: The settings for CSC
  */
-void sclr_set_csc(u8 inst, struct sclr_csc_matrix *cfg)
+void sclr_set_csc(struct scaler *s, u8 inst, struct sclr_csc_matrix *cfg)
 {
 	_reg_write(reg_base + REG_SCL_CSC_COEF0(inst),
 		   (cfg->coef[0][1] << 16) | cfg->coef[0][0]);
@@ -1789,7 +1828,7 @@ void sclr_set_csc(u8 inst, struct sclr_csc_matrix *cfg)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param cfg: The settings of quantization
  */
-void sclr_set_quant(u8 inst, struct sclr_quant_formula *cfg)
+void sclr_set_quant(struct scaler *s, u8 inst, struct sclr_quant_formula *cfg)
 {
 	_reg_write(reg_base + REG_SCL_CSC_COEF0(inst), cfg->sc_frac[0]);
 	_reg_write(reg_base + REG_SCL_CSC_COEF1(inst), 0);
@@ -1802,7 +1841,7 @@ void sclr_set_quant(u8 inst, struct sclr_quant_formula *cfg)
 	_reg_write(reg_base + REG_SCL_CSC_FRAC1(inst), cfg->sub_frac[2]);
 }
 
-void sclr_set_convert_to(u8 inst, struct sclr_convertto_formula *cfg)
+void sclr_set_convert_to(struct scaler *s, u8 inst, struct sclr_convertto_formula *cfg)
 {
 	_reg_write_mask(reg_base + REG_SCL_ODMA_CFG(inst), BIT(28), BIT(28));
 	_reg_write(reg_base + REG_SCL_CONVERT_TO_A0(inst), cfg->a_frac[0]);
@@ -1820,7 +1859,7 @@ void sclr_set_convert_to(u8 inst, struct sclr_convertto_formula *cfg)
  * @param inst: (0~3), the instance of scaler which want to be configured.
  * @param cfg: The settings of CSC
  */
-void sclr_get_csc(u8 inst, struct sclr_csc_matrix *cfg)
+void sclr_get_csc(struct scaler *s, u8 inst, struct sclr_csc_matrix *cfg)
 {
 	u32 tmp;
 
@@ -1846,23 +1885,23 @@ void sclr_get_csc(u8 inst, struct sclr_csc_matrix *cfg)
 	memset(cfg->sub, 0, sizeof(cfg->sub));
 }
 
-void sclr_core_set_cfg(u8 inst, struct sclr_core_cfg *cfg)
+void sclr_core_set_cfg(struct scaler *s, u8 inst, struct sclr_core_cfg *cfg)
 {
-	sclr_ctrl_set_scale(inst, &cfg->sc);
+	sclr_ctrl_set_scale(s, inst, &cfg->sc);
 	if (cfg->sc.algorithm == SCL_COEF_AREA)
-		sclr_update_area_coef(inst);
+		sclr_update_area_coef(s, inst);
 	else
-		sclr_update_coef(inst, cfg->sc.algorithm);
+		sclr_update_coef(s, inst, cfg->sc.algorithm);
 	g_sc_cfg[inst].fac = cfg->sc.fac;
 }
 
-void sclr_core_checksum_en(u8 inst, bool enable)
+void sclr_core_checksum_en(struct scaler *s, u8 inst, bool enable)
 {
 	_reg_write_mask(reg_base + REG_SCL_CHECKSUM0(inst), BIT(31),
 					enable ? BIT(31) : 0);
 }
 
-void sclr_core_get_checksum_status(u8 inst, struct sclr_core_checksum_status *status)
+void sclr_core_get_checksum_status(struct scaler *s, u8 inst, struct sclr_core_checksum_status *status)
 {
 	status->checksum_base.raw = _reg_read(reg_base + REG_SCL_CHECKSUM0(inst));
 	status->axi_read_gop0_data = _reg_read(reg_base + REG_SCL_CHECKSUM1(inst));
@@ -1881,7 +1920,7 @@ void sclr_core_get_checksum_status(u8 inst, struct sclr_core_checksum_status *st
  * @param layer: (0~1) 0 is layer 0(gop0). 1 is layer 1(gop1).
  * @param cfg: gop's settings
  */
-void sclr_gop_set_cfg(u8 inst, u8 layer, struct sclr_gop_cfg *cfg, bool update)
+void sclr_gop_set_cfg(struct scaler *s, u8 inst, u8 layer, struct sclr_gop_cfg *cfg, bool update)
 {
 	if (inst < SCL_MAX_INST) {
 		if (layer == 0) {
@@ -1921,7 +1960,7 @@ void sclr_gop_set_cfg(u8 inst, u8 layer, struct sclr_gop_cfg *cfg, bool update)
  *		0~3 is on scl, 4 is on disp.
  * @param layer: (0~1) 0 is layer 0(gop0). 1 is layer 1(gop1).
  */
-struct sclr_gop_cfg *sclr_gop_get_cfg(u8 inst, u8 layer)
+struct sclr_gop_cfg *sclr_gop_get_cfg(struct scaler *s, u8 inst, u8 layer)
 {
 	if (inst < SCL_MAX_INST && layer < SCL_MAX_GOP_INST)
 		return &g_gop_cfg[inst][layer];
@@ -1939,7 +1978,7 @@ struct sclr_gop_cfg *sclr_gop_get_cfg(u8 inst, u8 layer)
  *		There should be smaller than 256 instances.
  * @param data: values of 256LUT-table. There should be 256 instances.
  */
-int sclr_gop_setup_256LUT(u8 inst, u8 layer, u16 length, u16 *data)
+int sclr_gop_setup_256LUT(struct scaler *s, u8 inst, u8 layer, u16 length, u16 *data)
 {
 	u16 i = 0;
 
@@ -1951,14 +1990,14 @@ int sclr_gop_setup_256LUT(u8 inst, u8 layer, u16 length, u16 *data)
 			for (i = 0; i < length; ++i) {
 				_reg_write(reg_base + REG_SCL_GOP0_256LUT0(inst),
 						   (i << 16) | *(data + i));
-				_reg_write(reg_base + REG_SCL_GOP0_256LUT1(inst), ~BIT(16));
+				_reg_write(reg_base + REG_SCL_GOP0_256LUT1(inst), ~(u32)BIT(16));
 				_reg_write(reg_base + REG_SCL_GOP0_256LUT1(inst), BIT(16));
 			}
 		} else if (layer == 1) {
 			for (i = 0; i < length; ++i) {
 				_reg_write(reg_base + REG_SCL_GOP1_256LUT0(inst),
 						   (i << 16) | *(data + i));
-				_reg_write(reg_base + REG_SCL_GOP1_256LUT1(inst), ~BIT(16));
+				_reg_write(reg_base + REG_SCL_GOP1_256LUT1(inst), ~(u32)BIT(16));
 				_reg_write(reg_base + REG_SCL_GOP1_256LUT1(inst), BIT(16));
 			}
 		} else {
@@ -1979,21 +2018,19 @@ int sclr_gop_setup_256LUT(u8 inst, u8 layer, u16 length, u16 *data)
  * @param index: start address of 256LUT-table. There should be 256 instances.
  * @param data: value of 256LUT-table.
  */
-int sclr_gop_update_256LUT(u8 inst, u8 layer, u8 index, u16 data)
+int sclr_gop_update_256LUT(struct scaler *s, u8 inst, u8 layer, u8 index, u16 data)
 {
-	//if (index > 255)
-	//	return -1;
 
 	if (inst < SCL_MAX_INST) {
 		if (layer == 0) {
 			_reg_write(reg_base + REG_SCL_GOP0_256LUT0(inst),
 					   (index << 16) | data);
-			_reg_write(reg_base + REG_SCL_GOP0_256LUT1(inst), ~BIT(16));
+			_reg_write(reg_base + REG_SCL_GOP0_256LUT1(inst), ~(u32)BIT(16));
 			_reg_write(reg_base + REG_SCL_GOP0_256LUT1(inst), BIT(16));
 		} else if (layer == 1) {
 			_reg_write(reg_base + REG_SCL_GOP1_256LUT0(inst),
 					   (index << 16) | data);
-			_reg_write(reg_base + REG_SCL_GOP1_256LUT1(inst), ~BIT(16));
+			_reg_write(reg_base + REG_SCL_GOP1_256LUT1(inst), ~(u32)BIT(16));
 			_reg_write(reg_base + REG_SCL_GOP1_256LUT1(inst), BIT(16));
 		} else {
 			TRACE_VPSS(DBG_WARN, "[sc%d] only 0 or 1 layer, no such layer(%d).\n",
@@ -2014,11 +2051,9 @@ int sclr_gop_update_256LUT(u8 inst, u8 layer, u8 index, u16 data)
  *		There should be smaller than 16 instances.
  * @param data: values of 16LUT-table. There should be 16 instances.
  */
-int sclr_gop_setup_16LUT(u8 inst, u8 layer, u8 length, u16 *data)
+int sclr_gop_setup_16LUT(struct scaler *s, u8 inst, u8 layer, u8 length, u16 *data)
 {
 	u16 i = 0;
-	//if (length > 15)
-	//	return -1;
 
 	if (inst < SCL_MAX_INST) {
 		if (layer == 0) {
@@ -2049,7 +2084,7 @@ int sclr_gop_setup_16LUT(u8 inst, u8 layer, u8 length, u16 *data)
  * @param index: start address of 16LUT-table. There should be 16 instances.
  * @param data: value of 16LUT-table.
  */
-int sclr_gop_update_16LUT(u8 inst, u8 layer, u8 index, u16 data)
+int sclr_gop_update_16LUT(struct scaler *s, u8 inst, u8 layer, u8 index, u16 data)
 {
 	u16 tmp;
 	if (index > 15)
@@ -2094,7 +2129,7 @@ int sclr_gop_update_16LUT(u8 inst, u8 layer, u8 index, u16 data)
  * @param ow_inst: (0~7), the instance of ow which want to be configured.
  * @param cfg: ow's settings.
  */
-void sclr_gop_ow_set_cfg(u8 inst, u8 layer, u8 ow_inst, struct sclr_gop_ow_cfg *ow_cfg, bool update)
+void sclr_gop_ow_set_cfg(struct scaler *s, u8 inst, u8 layer, u8 ow_inst, struct sclr_gop_ow_cfg *ow_cfg, bool update)
 {
 	//OW Format
 	//4'b0000: ARGB8888
@@ -2159,7 +2194,7 @@ void sclr_gop_ow_set_cfg(u8 inst, u8 layer, u8 ow_inst, struct sclr_gop_ow_cfg *
  * @param ow_inst: (0~7), the instance of ow which want to be configured.
  * @param addr: ow's DRAM address.
  */
-void sclr_gop_ow_get_addr(u8 inst, u8 layer, u8 ow_inst, u64 *addr)
+void sclr_gop_ow_get_addr(struct scaler *s, u8 inst, u8 layer, u8 ow_inst, u64 *addr)
 {
 	if (ow_inst >= SCL_MAX_GOP_OW_INST)
 		return;
@@ -2188,7 +2223,7 @@ void sclr_gop_ow_get_addr(u8 inst, u8 layer, u8 ow_inst, u64 *addr)
  * @param fb_inst: (0~1), the instance of ow which want to be configured.
  * @param cfg: fontbox configuration
  */
-void sclr_gop_fb_set_cfg(u8 inst, u8 layer, u8 fb_inst, struct sclr_gop_fb_cfg *fb_cfg)
+void sclr_gop_fb_set_cfg(struct scaler *s, u8 inst, u8 layer, u8 fb_inst, struct sclr_gop_fb_cfg *fb_cfg)
 {
 	if (fb_inst >= SCL_MAX_GOP_FB_INST)
 		return;
@@ -2223,7 +2258,7 @@ void sclr_gop_fb_set_cfg(u8 inst, u8 layer, u8 fb_inst, struct sclr_gop_fb_cfg *
  * @param fb_inst: (0~1), the instance of ow which want to be configured.
  * @return: fontbox's record
  */
-u32 sclr_gop_fb_get_record(u8 inst, u8 layer, u8 fb_inst)
+u32 sclr_gop_fb_get_record(struct scaler *s, u8 inst, u8 layer, u8 fb_inst)
 {
 	if (inst < SCL_MAX_INST) {
 		if (layer == 0)
@@ -2246,7 +2281,7 @@ u32 sclr_gop_fb_get_record(u8 inst, u8 layer, u8 fb_inst)
  *		0~3 is on scl, 4 is on disp.
  * @param cover_cfg: cover_cfg configuration
  */
-void sclr_cover_set_cfg(u8 inst, u8 cover_w_inst, struct sclr_cover_cfg *cover_cfg, bool update)
+void sclr_cover_set_cfg(struct scaler *s, u8 inst, u8 cover_w_inst, struct sclr_cover_cfg *cover_cfg, bool update)
 {
 	if (inst < SCL_MAX_INST) {
 		_reg_write(reg_base + REG_SCL_COVER_CFG(inst, cover_w_inst), cover_cfg->start.raw);
@@ -2269,7 +2304,7 @@ void sclr_cover_set_cfg(u8 inst, u8 cover_w_inst, struct sclr_cover_cfg *cover_c
  *		0~3 is on scl, 4 is on disp.
  * @param cfg: privacy mask's settings
  */
-void sclr_pri_set_cfg(u8 inst, struct sclr_privacy_cfg *cfg)
+void sclr_pri_set_cfg(struct scaler *s, u8 inst, struct sclr_privacy_cfg *cfg)
 {
 	u16 grid_line_per_frame, grid_num_per_line;
 	u16 w, h;
@@ -2318,7 +2353,7 @@ void sclr_pri_set_cfg(u8 inst, struct sclr_privacy_cfg *cfg)
  * sclr_ctrl_init - setup all sc instances.
  *
  */
-void sclr_ctrl_init(u8 inst, bool is_resume)
+void sclr_ctrl_init(struct scaler *s, u8 inst, bool is_resume)
 {
 	union sclr_intr intr_mask;
 	union sclr_rt_cfg rt_cfg;
@@ -2356,7 +2391,7 @@ void sclr_ctrl_init(u8 inst, bool is_resume)
 		g_sc_cfg[inst].coef = SCL_COEF_MAX;
 	}
 
-	sclr_img_reg_shadow_sel(inst, false);
+	sclr_img_reg_shadow_sel(s, inst, false);
 
 	rt_cfg.b.sc_d_rt = 0;
 	rt_cfg.b.sc_v_rt = 0;
@@ -2368,22 +2403,20 @@ void sclr_ctrl_init(u8 inst, bool is_resume)
 	intr_mask.raw = 0;
 	intr_mask.b.img_in_frame_end = true;
 	intr_mask.b.scl_frame_end = true;
-	//intr_mask.b.prog_too_late = true;
 	intr_mask.b.cmdq = true;
-	//intr_mask.b.scl_line_target_hit = true;
 
-	sclr_rt_set_cfg(inst, rt_cfg);
-	sclr_set_intr_mask(inst, intr_mask);
-	sclr_reg_shadow_sel(inst, false);
-	sclr_update_coef(inst, SCL_COEF_BILINEAR);
-	sclr_set_cfg(inst, false, false, false, false);
-	sclr_reg_force_up(inst);
+	sclr_rt_set_cfg(s, inst, rt_cfg);
+	sclr_set_intr_mask(s, inst, intr_mask);
+	sclr_reg_shadow_sel(s, inst, false);
+	sclr_update_coef(s, inst, SCL_COEF_BILINEAR);
+	sclr_set_cfg(s, inst, false, false, false, false);
+	sclr_reg_force_up(s, inst);
 
-	sclr_top_reg_done(inst);
-	sclr_top_pg_late_clr(inst);
+	sclr_top_reg_done(s, inst);
+	sclr_top_pg_late_clr(s, inst);
 
 	intr_mask.raw = 0xffffffff;
-	sclr_intr_ctrl(inst, intr_mask);
+	sclr_intr_ctrl(s, inst, intr_mask);
 }
 
 /**
@@ -2392,16 +2425,14 @@ void sclr_ctrl_init(u8 inst, bool is_resume)
  * @param inst: (0~3), the instance of sc
  * @param cfg: scaling settings, include in/crop/out size.
  */
-void sclr_ctrl_set_scale(u8 inst, struct sclr_scale_cfg *cfg)
+void sclr_ctrl_set_scale(struct scaler *s, u8 inst, struct sclr_scale_cfg *cfg)
 {
 	if (inst >= SCL_MAX_INST) {
 		TRACE_VPSS(DBG_ERR, "[sc%d] no enough sclr-instance\n", inst);
 		return;
 	}
-	//if (memcmp(cfg, &g_sc_cfg[inst].sc, sizeof(*cfg)) == 0)
-	//	return;
 
-	sclr_set_input_size(inst, cfg->src, true);
+	sclr_set_input_size(s, inst, cfg->src, true);
 
 	// if crop invalid, use src-size
 	if (cfg->crop.w + cfg->crop.x > cfg->src.w) {
@@ -2412,16 +2443,11 @@ void sclr_ctrl_set_scale(u8 inst, struct sclr_scale_cfg *cfg)
 		cfg->crop.y = 0;
 		cfg->crop.h = cfg->src.h;
 	}
-	sclr_set_crop(inst, cfg->crop, true);
-	sclr_set_output_size(inst, cfg->dst);
+	sclr_set_crop(s, inst, cfg->crop, true);
+	sclr_set_output_size(s, inst, cfg->dst);
 
-	//if (cfg->tile_enable)
-	//	_tile_cal_size(cfg);
-	//g_sc_cfg[inst].sc.mir_enable = cfg->mir_enable;
-	//g_sc_cfg[inst].sc.tile_enable = cfg->tile_enable;
-	//g_sc_cfg[inst].sc.tile = cfg->tile;
 	g_sc_cfg[inst].sc = *cfg;
-	sclr_set_scale(inst);
+	sclr_set_scale(s, inst);
 }
 
 /**
@@ -2433,7 +2459,7 @@ void sclr_ctrl_set_scale(u8 inst, struct sclr_scale_cfg *cfg)
  * @param csc: csc which used to convert from yuv to rgb.
  * @return: 0 if success
  */
-int sclr_ctrl_set_input(u8 inst, enum sclr_input input,
+int sclr_ctrl_set_input(struct scaler *s, u8 inst, enum sclr_input input,
 			enum sclr_format fmt, enum sclr_csc csc)
 {
 	int ret = 0;
@@ -2445,14 +2471,14 @@ int sclr_ctrl_set_input(u8 inst, enum sclr_input input,
 	g_img_cfg[inst].src = input;
 
 	g_img_cfg[inst].fmt = fmt;
-	sclr_img_set_cfg(inst, &g_img_cfg[inst]);
+	sclr_img_set_cfg(s, inst, &g_img_cfg[inst]);
 
 	g_img_cfg[inst].csc = csc;
 	if (csc == SCL_CSC_NONE) {
-		sclr_img_csc_en(inst, false);
+		sclr_img_csc_en(s, inst, false);
 	} else {
-		sclr_img_csc_en(inst, true);
-		sclr_img_set_csc(inst, &csc_mtrx[csc]);
+		sclr_img_csc_en(s, inst, true);
+		sclr_img_set_csc(s, inst, &csc_mtrx[csc]);
 	}
 
 	return ret;
@@ -2466,7 +2492,7 @@ int sclr_ctrl_set_input(u8 inst, enum sclr_input input,
  * @param fmt: color format
  * @return: 0 if success
  */
-int sclr_ctrl_set_output(u8 inst, struct sclr_csc_cfg *cfg,
+int sclr_ctrl_set_output(struct scaler *s, u8 inst, struct sclr_csc_cfg *cfg,
 			 enum sclr_format fmt)
 {
 	if (inst >= SCL_MAX_INST)
@@ -2493,7 +2519,7 @@ int sclr_ctrl_set_output(u8 inst, struct sclr_csc_cfg *cfg,
 		}
 	}
 
-	sclr_set_csc_ctrl(inst, cfg);
+	sclr_set_csc_ctrl(s, inst, cfg);
 
 	return 0;
 }
@@ -2506,7 +2532,7 @@ struct sclr_csc_matrix *sclr_get_csc_mtrx(enum sclr_csc csc)
 	return &csc_mtrx[SCL_CSC_601_LIMIT_RGB2YUV];
 }
 
-int sclr_set_fbd(u8 inst, struct sclr_fbd_cfg *cfg, bool is_update)
+int sclr_set_fbd(struct scaler *s, u8 inst, struct sclr_fbd_cfg *cfg, bool is_update)
 {
 #ifndef MEDIA_V3
 	if (inst >= SCL_MAX_INST || inst < VPSS_T0)
@@ -2536,7 +2562,7 @@ int sclr_set_fbd(u8 inst, struct sclr_fbd_cfg *cfg, bool is_update)
 }
 
 #ifdef MEDIA_V3
-u8 sclr_fbd_end(u8 inst)
+u8 sclr_fbd_end(struct scaler *s, u8 inst)
 {
 	int size_min, size_max = MAX(g_img_cfg[inst].mem.height * 3 / 2, g_img_cfg[inst].mem.width * 2);
 	if (!fbd_tile[inst]) {
@@ -2545,12 +2571,12 @@ u8 sclr_fbd_end(u8 inst)
 			fbd_tile[inst] = 1;
 			size_min = VPSS_HW_LIMIT_WIDTH - VPSS_MIN_IMAGE_WIDTH;
 		}
-		sclr_odma_set_addr(inst,
+		sclr_odma_set_addr(s, inst,
 			g_odma_cfg[inst].mem.addr0 + g_odma_cfg[inst].mem.width * g_odma_cfg[inst].mem.height, 0, 0);
 	} else {
 		int last_w = VPSS_HW_LIMIT_WIDTH - VPSS_MIN_IMAGE_WIDTH;
 		size_min = MIN(g_img_cfg[inst].mem.height * 3 / 2, g_img_cfg[inst].mem.width * 2) - last_w;
-		sclr_odma_set_addr(inst,
+		sclr_odma_set_addr(s, inst,
 			g_odma_cfg[inst].mem.addr0 + last_w * size_max, 0, 0);
 		fbd_tile[inst] = 0;
 	}
@@ -2573,7 +2599,7 @@ u8 sclr_fbd_end(u8 inst)
 }
 #endif
 
-static void _map_ctrl_to_img(struct sclr_ctrl_cfg *cfg,
+static void _map_ctrl_to_img(struct scaler *s, struct sclr_ctrl_cfg *cfg,
 				 struct sclr_img_cfg *img_cfg)
 {
 	img_cfg->burst = g_img_cfg[cfg->img_inst].burst;
@@ -2590,15 +2616,9 @@ static void _map_ctrl_to_img(struct sclr_ctrl_cfg *cfg,
 	img_cfg->mem.height = cfg->src_crop.h;
 	img_cfg->mem.pitch_y = cfg->pitch_y;
 	img_cfg->mem.pitch_c = cfg->pitch_c;
-	//img_cfg->mem.pitch_y = IS_PACKED_FMT(cfg->src_fmt)
-	//			? VIP_ALIGN(3 * cfg->src.w)
-	//			: VIP_ALIGN(cfg->src.w);
-	//img_cfg->mem.pitch_c = IS_YUV_FMT(cfg->src_fmt)
-	//			? VIP_ALIGN(cfg->src.w >> 1)
-	//			: VIP_ALIGN(cfg->src.w);
 }
 
-static void _map_ctrl_to_sc(struct sclr_ctrl_cfg *cfg,
+static void _map_ctrl_to_sc(struct scaler *s, struct sclr_ctrl_cfg *cfg,
 				struct sclr_core_cfg *sc_cfg)
 {
 	sc_cfg->sc_bypass = false;
@@ -2614,7 +2634,7 @@ static void _map_ctrl_to_sc(struct sclr_ctrl_cfg *cfg,
 	sc_cfg->sc.dst = cfg->dst.frame;
 }
 
-static void _map_ctrl_to_odma(struct sclr_ctrl_cfg *cfg,
+static void _map_ctrl_to_odma(struct scaler *s, struct sclr_ctrl_cfg *cfg,
 				  struct sclr_odma_cfg *odma_cfg, u8 inst)
 {
 	odma_cfg->flip = cfg->dst.flip_mode;
@@ -2632,7 +2652,8 @@ static void _map_ctrl_to_odma(struct sclr_ctrl_cfg *cfg,
 	odma_cfg->mem.pitch_c = cfg->dst.pitch_c;
 }
 
-static int _map_img_to_cmdq(struct sclr_ctrl_cfg *ctrl_cfg, union cmdq_set *cmd_start,
+#ifndef PLATFORM_PCIE
+static int _map_img_to_cmdq(struct scaler *s, struct sclr_ctrl_cfg *ctrl_cfg, union cmdq_set *cmd_start,
 			 u16 cmd_idx)
 {
 	struct sclr_img_cfg img_cfg;
@@ -2642,7 +2663,7 @@ static int _map_img_to_cmdq(struct sclr_ctrl_cfg *ctrl_cfg, union cmdq_set *cmd_
 	if (img_inst >= VPSS_MAX)
 		return cmd_idx;
 
-	_map_ctrl_to_img(ctrl_cfg, &img_cfg);
+	_map_ctrl_to_img(s, ctrl_cfg, &img_cfg);
 	mtrx = &csc_mtrx[img_cfg.csc];
 
 	cmdq_set_package(&cmd_start[cmd_idx++].reg, REG_SCL_IMG_CFG(img_inst),
@@ -2703,7 +2724,7 @@ static int _map_img_to_cmdq(struct sclr_ctrl_cfg *ctrl_cfg, union cmdq_set *cmd_
 	return cmd_idx;
 }
 
-static int _map_sc_to_cmdq(struct sclr_ctrl_cfg *ctrl_cfg,
+static int _map_sc_to_cmdq(struct scaler *s, struct sclr_ctrl_cfg *ctrl_cfg,
 			union cmdq_set *cmd_start, u16 cmd_idx)
 {
 	u32 tmp = 0;
@@ -2714,8 +2735,8 @@ static int _map_sc_to_cmdq(struct sclr_ctrl_cfg *ctrl_cfg,
 	if (inst >= SCL_MAX_INST)
 		return cmd_idx;
 
-	_map_ctrl_to_sc(ctrl_cfg, &sc_cfg);
-	_map_ctrl_to_odma(ctrl_cfg, &odma_cfg, inst);
+	_map_ctrl_to_sc(s, ctrl_cfg, &sc_cfg);
+	_map_ctrl_to_odma(s, ctrl_cfg, &odma_cfg, inst);
 
 	// sc core
 	tmp = 0;
@@ -2808,7 +2829,7 @@ static int _map_sc_to_cmdq(struct sclr_ctrl_cfg *ctrl_cfg,
 	return cmd_idx;
 }
 
-static int _map_border_to_cmdq(struct sclr_ctrl_cfg *ctrl_cfg,
+static int _map_border_to_cmdq(struct scaler *s, struct sclr_ctrl_cfg *ctrl_cfg,
 			union cmdq_set *cmd_start, u16 cmd_idx)
 {
 	u8 i = 0;
@@ -2851,7 +2872,7 @@ static int _map_border_to_cmdq(struct sclr_ctrl_cfg *ctrl_cfg,
  * @param cnt: the number of settings
  * @param cmdq_addr: memory-address to put cmdq
  */
-void sclr_engine_cmdq(u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
+void sclr_engine_cmdq(struct scaler *s, u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
 							u64 cmdq_phy_addr, void *cmdq_vir_addr,
 							u32 cmdq_buf_size)
 {
@@ -2874,11 +2895,11 @@ void sclr_engine_cmdq(u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
 		struct sclr_ctrl_cfg *cfg = (cfgs + i);
 		//u8 img_inst = cfg->img_inst;
 
-		cmd_idx = _map_img_to_cmdq(cfg, cmd_start, cmd_idx);
+		cmd_idx = _map_img_to_cmdq(s, cfg, cmd_start, cmd_idx);
 
-		cmd_idx = _map_sc_to_cmdq(cfg, cmd_start, cmd_idx);
+		cmd_idx = _map_sc_to_cmdq(s, cfg, cmd_start, cmd_idx);
 
-		cmd_idx = _map_border_to_cmdq(cfg, cmd_start, cmd_idx);
+		cmd_idx = _map_border_to_cmdq(s, cfg, cmd_start, cmd_idx);
 		cmdq_set_package(&cmd_start[cmd_idx++].reg,
 				 REG_SCL_TOP_CMDQ_STOP(inst), 0x100ff);
 
@@ -2887,9 +2908,6 @@ void sclr_engine_cmdq(u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
 		cfg_01.b.fbd_enable = 0;
 		cfg_01.b.qos_en = BIT(2) | BIT(4);
 
-		//tmp = _reg_read(reg_base + REG_SCL_TOP_CFG1(inst));
-		//tmp &= ~0x1f;
-		//tmp |= inst_enable;
 		cmdq_set_package(&cmd_start[cmd_idx++].reg, REG_SCL_TOP_CFG1(inst),
 				 cfg_01.raw);
 
@@ -2911,7 +2929,6 @@ void sclr_engine_cmdq(u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
 	if (buflen > cmdq_buf_size)
 		TRACE_VPSS(DBG_ERR, "sc(%d) cmdq buf size is too small.\n", inst);
 
-	//TRACE_VPSS(DBG_DEBUG, "use buf len(%d) cmd_idx(%d).\n", buflen, cmd_idx);
 #ifndef MEDIA_V3
 	base_ion_cache_flush(cmdq_phy_addr, cmdq_vir_addr, buflen);
 #endif
@@ -2921,19 +2938,20 @@ void sclr_engine_cmdq(u8 inst, struct sclr_ctrl_cfg *cfgs, u8 cnt,
 			REG_SCL_TOP_BASE(inst) >> 22, true, false, cmd_idx);
 }
 
-void sclr_clr_cmdq(u8 inst)
+void sclr_clr_cmdq(struct scaler *s, u8 inst)
 {
 	u8 cmdq_intr_stat = cmdq_intr_status(REG_SCL_CMDQ_BASE(inst));
 
 	cmdq_intr_clr(REG_SCL_CMDQ_BASE(inst), cmdq_intr_stat);
 }
+#endif /* !PLATFORM_PCIE */
 
 /**
  * sclr_tile_cal_size - calculate parameters for left/right tile
  *
  * @param inst: (0~7), the instance of sc
  */
-u8 sclr_tile_cal_size(u8 inst, u16 out_l_end)
+u8 sclr_tile_cal_size(struct scaler *s, u8 inst, u16 out_l_end)
 {
 #ifndef TILE_ON_IMG
 	struct sclr_scale_cfg *cfg = &g_sc_cfg[inst].sc;
@@ -3090,7 +3108,7 @@ u8 sclr_tile_cal_size(u8 inst, u16 out_l_end)
  *
  * @param inst: (0~7), the instance of sc
  */
-u8 sclr_v_tile_cal_size(u8 inst, u16 out_l_end)
+u8 sclr_v_tile_cal_size(struct scaler *s, u8 inst, u16 out_l_end)
 {
 #ifndef TILE_ON_IMG
 	struct sclr_scale_cfg *cfg = &g_sc_cfg[inst].sc;
@@ -3243,7 +3261,7 @@ u8 sclr_v_tile_cal_size(u8 inst, u16 out_l_end)
  * @param left_width: width of gop on left tile
  * @param is_right_tile: true for right tile; false for left tile
  */
-static void _gop_tile_shift(struct sclr_gop_ow_cfg *gop_ow_cfg, u16 left_width,
+static void _gop_tile_shift(struct scaler *s, struct sclr_gop_ow_cfg *gop_ow_cfg, u16 left_width,
 	u16 total_width, bool is_right_tile)
 {
 	s16 byte_offset;
@@ -3288,7 +3306,7 @@ static void _gop_tile_shift(struct sclr_gop_ow_cfg *gop_ow_cfg, u16 left_width,
 		gop_ow_cfg->img_size.w, gop_ow_cfg->mem_size.w);
 }
 
-static void _gop_v_tile_shift(struct sclr_gop_ow_cfg *gop_ow_cfg, u16 left_height,
+static void _gop_v_tile_shift(struct scaler *s, struct sclr_gop_ow_cfg *gop_ow_cfg, u16 left_height,
 	u16 total_height, u16 left_width, bool is_down_tile)
 {
 	// s16 byte_offset;
@@ -3330,10 +3348,10 @@ static void _gop_v_tile_shift(struct sclr_gop_ow_cfg *gop_ow_cfg, u16 left_heigh
  * @param is_right: true if this pass writes the right tile.
  * @return: true if the window belongs to this tile, false if it is dropped.
  */
-static bool _gop_h_tile_filter(u8 inst, struct sclr_gop_cfg *gop_cfg,
+static bool _gop_h_tile_filter(struct scaler *s, u8 inst, struct sclr_gop_cfg *gop_cfg,
 	struct sclr_gop_ow_cfg *gop_ow_cfg, u8 ow_inst, u8 is_right)
 {
-	struct sclr_scale_cfg *sc = &(sclr_get_cfg(inst)->sc);
+	struct sclr_scale_cfg *sc = &(sclr_get_cfg(s, inst)->sc);
 
 	if (is_right) {
 		// gop-window on left tile: it was handled by the left tile pass
@@ -3347,7 +3365,7 @@ static bool _gop_h_tile_filter(u8 inst, struct sclr_gop_cfg *gop_cfg,
 			gop_ow_cfg->end.x -= sc->tile.out_l_width;
 		} else {
 			// gop-window on both tile: workaround
-			_gop_tile_shift(gop_ow_cfg, sc->tile.out_l_width,
+			_gop_tile_shift(s, gop_ow_cfg, sc->tile.out_l_width,
 				sc->tile.out.w, true);
 		}
 	} else {
@@ -3358,7 +3376,7 @@ static bool _gop_h_tile_filter(u8 inst, struct sclr_gop_cfg *gop_cfg,
 		}
 		// gop-window on both tile: workaround
 		if (gop_ow_cfg->end.x > sc->tile.out_l_width)
-			_gop_tile_shift(gop_ow_cfg, sc->tile.out_l_width,
+			_gop_tile_shift(s, gop_ow_cfg, sc->tile.out_l_width,
 				sc->tile.out.w, false);
 	}
 
@@ -3381,11 +3399,11 @@ static bool _gop_h_tile_filter(u8 inst, struct sclr_gop_cfg *gop_cfg,
  * @param v_tile: true if this pass renders a v-tile (top/down split).
  * @param is_down: true if the v-tile of this pass is the down one.
  */
-static void _cir_tile_filter(u8 inst, bool h_tile, bool is_right,
+static void _cir_tile_filter(struct scaler *s, u8 inst, bool h_tile, bool is_right,
 	bool v_tile, bool is_down)
 {
-	struct sclr_scale_cfg *sc = &(sclr_get_cfg(inst)->sc);
-	struct sclr_cir_cfg cir_cfg = *sclr_cir_get_cfg(inst);
+	struct sclr_scale_cfg *sc = &(sclr_get_cfg(s, inst)->sc);
+	struct sclr_cir_cfg cir_cfg = *sclr_cir_get_cfg(s, inst);
 	u16 l_width = sc->tile.out_l_width;
 	u16 t_height = sc->v_tile.out_l_width;
 	bool outside = false;
@@ -3447,7 +3465,7 @@ static void _cir_tile_filter(u8 inst, bool h_tile, bool is_right,
 		cir_cfg.mode = SCL_CIR_DISABLE;
 	}
 
-	sclr_cir_set_cfg(inst, &cir_cfg, false);
+	sclr_cir_set_cfg(s, inst, &cir_cfg, false);
 }
 
 /**
@@ -3457,7 +3475,7 @@ static void _cir_tile_filter(u8 inst, bool h_tile, bool is_right,
  * @param src_l_w: width of left tile from img
  * @return: true if success; false if no need or something wrong
  */
-bool sclr_left_tile(u8 inst, u16 src_l_w)
+bool sclr_left_tile(struct scaler *s, u8 inst, u16 src_l_w)
 {
 	struct sclr_scale_cfg *sc;
 	struct sclr_odma_cfg *odma_cfg;
@@ -3473,17 +3491,17 @@ bool sclr_left_tile(u8 inst, u16 src_l_w)
 		return false;
 	}
 
-	sc = &(sclr_get_cfg(inst)->sc);
-	odma_cfg = sclr_odma_get_cfg(inst);
+	sc = &(sclr_get_cfg(s, inst)->sc);
+	odma_cfg = sclr_odma_get_cfg(s, inst);
 
 	sc->tile_enable = true;
 
 	// skip if crop in the right tile.
 	if (sc->tile.src_l_width == 0) {
-		sclr_top_set_cfg(inst, false, false);
+		sclr_top_set_cfg(s, inst, false, false);
 		return false;
 	}
-	sclr_top_set_cfg(inst, true, g_fbd_cfg[inst].enable);
+	sclr_top_set_cfg(s, inst, true, g_fbd_cfg[inst].enable);
 
 	src.w = src_l_w;
 	src.h = sc->src.h;
@@ -3494,27 +3512,27 @@ bool sclr_left_tile(u8 inst, u16 src_l_w)
 	dst.w = sc->tile.out_l_width;
 	dst.h = sc->tile.out.h;
 
-	sclr_set_input_size(inst, src, true);
-	sclr_set_crop(inst, crop, true);
-	sclr_set_output_size(inst, dst);
+	sclr_set_input_size(s, inst, src, true);
+	sclr_set_crop(s, inst, crop, true);
+	sclr_set_output_size(s, inst, dst);
 
 	if (sc->tile.border_enable) {
 		odma_cfg->mem.start_x = 0;
 		odma_cfg->mem.start_y = 0;
 		odma_cfg->mem.width = sc->tile.dma_l_width;
-		sclr_odma_set_mem(inst, &odma_cfg->mem);
+		sclr_odma_set_mem(s, inst, &odma_cfg->mem);
 
 		g_bd_cfg[inst].cfg.b.enable = true;
 		g_bd_cfg[inst].start.x = sc->tile.dma_l_x;
 		g_bd_cfg[inst].start.y = sc->tile.dma_l_y;
-		sclr_border_set_cfg(inst, &g_bd_cfg[inst]);
+		sclr_border_set_cfg(s, inst, &g_bd_cfg[inst]);
 		TRACE_VPSS(DBG_DEBUG, "sc%d border start: x=%d y=%d\n", inst, g_bd_cfg[inst].start.x,
 			g_bd_cfg[inst].start.y);
 	} else {
 		odma_cfg->mem.start_x = sc->tile.dma_l_x;
 		odma_cfg->mem.start_y = sc->tile.dma_l_y;
 		odma_cfg->mem.width = sc->tile.dma_l_width;
-		sclr_odma_set_mem(inst, &odma_cfg->mem);
+		sclr_odma_set_mem(s, inst, &odma_cfg->mem);
 	}
 	TRACE_VPSS(DBG_DEBUG, "sc%d input size: w=%d h=%d\n", inst, src.w, src.h);
 	TRACE_VPSS(DBG_DEBUG, "sc%d crop size: x=%d y=%d w=%d h=%d\n", inst, crop.x, crop.y, crop.w, crop.h);
@@ -3524,7 +3542,7 @@ bool sclr_left_tile(u8 inst, u16 src_l_w)
 		odma_cfg->mem.height, odma_cfg->mem.pitch_y, odma_cfg->mem.pitch_c);
 
 	for (j = 0; j < SCL_MAX_GOP_INST; ++j) {
-		gop_cfg = *sclr_gop_get_cfg(inst, j);
+		gop_cfg = *sclr_gop_get_cfg(s, inst, j);
 		for (i = 0; i < SCL_MAX_GOP_OW_INST; ++i) {
 			if (gop_cfg.gop_ctrl.raw & BIT(i)) {
 				gop_ow_cfg = gop_cfg.ow_cfg[i];
@@ -3538,26 +3556,26 @@ bool sclr_left_tile(u8 inst, u16 src_l_w)
 				}
 				// gop-window on left tile: ok to go
 				if (gop_ow_cfg.end.x <= sc->tile.out_l_width) {
-					sclr_gop_ow_set_cfg(inst, j, i, &gop_ow_cfg, false);
+					sclr_gop_ow_set_cfg(s, inst, j, i, &gop_ow_cfg, false);
 					continue;
 				}
 
 				// gop-window on both tile: workaround
-				_gop_tile_shift(&gop_ow_cfg, sc->tile.out_l_width, sc->tile.out.w, false);
-				sclr_gop_ow_set_cfg(inst, j, i, &gop_ow_cfg, false);
+				_gop_tile_shift(s, &gop_ow_cfg, sc->tile.out_l_width, sc->tile.out.w, false);
+				sclr_gop_ow_set_cfg(s, inst, j, i, &gop_ow_cfg, false);
 			}
 		}
 		TRACE_VPSS(DBG_DEBUG, "gop_cfg:%#x\n", gop_cfg.gop_ctrl.raw);
-		sclr_gop_set_cfg(inst, j, &gop_cfg, false);
+		sclr_gop_set_cfg(s, inst, j, &gop_cfg, false);
 	}
 
-	_cir_tile_filter(inst, true, false, false, false);
+	_cir_tile_filter(s, inst, true, false, false, false);
 
-	sclr_reg_force_up(inst);
+	sclr_reg_force_up(s, inst);
 	return true;
 }
 
-bool sclr_top_tile(u8 inst, u16 src_l_h, u8 is_right)
+bool sclr_top_tile(struct scaler *s, u8 inst, u16 src_l_h, u8 is_right)
 {
 	struct sclr_scale_cfg *sc;
 	struct sclr_odma_cfg *odma_cfg;
@@ -3573,17 +3591,17 @@ bool sclr_top_tile(u8 inst, u16 src_l_h, u8 is_right)
 		return false;
 	}
 
-	sc = &(sclr_get_cfg(inst)->sc);
-	odma_cfg = sclr_odma_get_cfg(inst);
+	sc = &(sclr_get_cfg(s, inst)->sc);
+	odma_cfg = sclr_odma_get_cfg(s, inst);
 
 	sc->v_tile_enable = true;
 
 	// skip if crop in the right tile.
 	if (sc->v_tile.src_l_width == 0) {
-		sclr_top_set_cfg(inst, false, false);
+		sclr_top_set_cfg(s, inst, false, false);
 		return false;
 	}
-	sclr_top_set_cfg(inst, true, g_fbd_cfg[inst].enable);
+	sclr_top_set_cfg(s, inst, true, g_fbd_cfg[inst].enable);
 
 	src.w = sc->src.w;
 	src.h = src_l_h;
@@ -3594,24 +3612,24 @@ bool sclr_top_tile(u8 inst, u16 src_l_h, u8 is_right)
 	dst.w = sc->dst.w;
 	dst.h = sc->v_tile.out_l_width;
 
-	sclr_set_input_size(inst, src, false);
-	sclr_set_crop(inst, crop, false);
-	sclr_set_output_size(inst, dst);
+	sclr_set_input_size(s, inst, src, false);
+	sclr_set_crop(s, inst, crop, false);
+	sclr_set_output_size(s, inst, dst);
 
 	if (sc->v_tile.border_enable && (!is_right)) {
 		odma_cfg->mem.start_y = 0;
 		odma_cfg->mem.height = sc->v_tile.dma_l_width;
-		sclr_odma_set_mem(inst, &odma_cfg->mem);
+		sclr_odma_set_mem(s, inst, &odma_cfg->mem);
 
 		g_bd_cfg[inst].cfg.b.enable = true;
 		g_bd_cfg[inst].start.y = sc->v_tile.dma_l_y;
-		sclr_border_set_cfg(inst, &g_bd_cfg[inst]);
+		sclr_border_set_cfg(s, inst, &g_bd_cfg[inst]);
 		TRACE_VPSS(DBG_DEBUG, "sc%d border start: x=%d y=%d\n", inst, g_bd_cfg[inst].start.x,
 			g_bd_cfg[inst].start.y);
 	} else {
 		odma_cfg->mem.start_y = sc->v_tile.dma_l_y;
 		odma_cfg->mem.height = dst.h;
-		sclr_odma_set_mem(inst, &odma_cfg->mem);
+		sclr_odma_set_mem(s, inst, &odma_cfg->mem);
 	}
 	TRACE_VPSS(DBG_DEBUG, "sc%d input size: w=%d h=%d\n", inst, src.w, src.h);
 	TRACE_VPSS(DBG_DEBUG, "sc%d crop size: x=%d y=%d w=%d h=%d\n", inst, crop.x, crop.y, crop.w, crop.h);
@@ -3621,7 +3639,7 @@ bool sclr_top_tile(u8 inst, u16 src_l_h, u8 is_right)
 		odma_cfg->mem.height, odma_cfg->mem.pitch_y, odma_cfg->mem.pitch_c);
 
 	for (j = 0; j < SCL_MAX_GOP_INST; ++j) {
-		gop_cfg = *sclr_gop_get_cfg(inst, j);
+		gop_cfg = *sclr_gop_get_cfg(s, inst, j);
 		for (i = 0; i < SCL_MAX_GOP_OW_INST; ++i) {
 			if (gop_cfg.gop_ctrl.raw & BIT(i)) {
 				gop_ow_cfg = gop_cfg.ow_cfg[i];
@@ -3637,7 +3655,7 @@ bool sclr_top_tile(u8 inst, u16 src_l_h, u8 is_right)
 				 * are overwritten below.
 				 */
 				if ((is_right || sc->tile_enable) &&
-					!_gop_h_tile_filter(inst, &gop_cfg, &gop_ow_cfg, i, is_right))
+					!_gop_h_tile_filter(s, inst, &gop_cfg, &gop_ow_cfg, i, is_right))
 					continue;
 
 				// gop-window on right tile: pass
@@ -3647,17 +3665,17 @@ bool sclr_top_tile(u8 inst, u16 src_l_h, u8 is_right)
 				}
 				// gop-window on left tile: ok to go
 				if (gop_ow_cfg.end.y <= sc->v_tile.out_l_width) {
-					sclr_gop_ow_set_cfg(inst, j, i, &gop_ow_cfg, false);
+					sclr_gop_ow_set_cfg(s, inst, j, i, &gop_ow_cfg, false);
 					continue;
 				}
 
 				// gop-window on both tile: workaround
-				_gop_v_tile_shift(&gop_ow_cfg, sc->v_tile.out_l_width, sc->v_tile.out.w, sc->tile.out_l_width, false);
-				sclr_gop_ow_set_cfg(inst, j, i, &gop_ow_cfg, false);
+				_gop_v_tile_shift(s, &gop_ow_cfg, sc->v_tile.out_l_width, sc->v_tile.out.w, sc->tile.out_l_width, false);
+				sclr_gop_ow_set_cfg(s, inst, j, i, &gop_ow_cfg, false);
 			}
 		}
 		TRACE_VPSS(DBG_DEBUG, "gop_cfg:%#x\n", gop_cfg.gop_ctrl.raw);
-		sclr_gop_set_cfg(inst, j, &gop_cfg, false);
+		sclr_gop_set_cfg(s, inst, j, &gop_cfg, false);
 	}
 
 	/*
@@ -3665,9 +3683,9 @@ bool sclr_top_tile(u8 inst, u16 src_l_h, u8 is_right)
 	 * tile passes and sc->tile_enable is still set while the left tile is
 	 * being processed, so the circle has to be placed on the h-tile too.
 	 */
-	_cir_tile_filter(inst, (is_right || sc->tile_enable), is_right, true, false);
+	_cir_tile_filter(s, inst, (is_right || sc->tile_enable), is_right, true, false);
 
-	sclr_reg_force_up(inst);
+	sclr_reg_force_up(s, inst);
 	return true;
 }
 
@@ -3678,7 +3696,7 @@ bool sclr_top_tile(u8 inst, u16 src_l_h, u8 is_right)
  * @param src_offset: offset of the right tile relative to original image
  * @return: true if success; false if no need or something wrong
  */
-bool sclr_right_tile(u8 inst, u16 src_offset)
+bool sclr_right_tile(struct scaler *s, u8 inst, u16 src_offset)
 {
 	struct sclr_scale_cfg *sc;
 	struct sclr_odma_cfg *odma_cfg;
@@ -3696,16 +3714,16 @@ bool sclr_right_tile(u8 inst, u16 src_offset)
 		TRACE_VPSS(DBG_DEBUG, "for the requirement(%d)\n", inst);
 		return false;
 	}
-	sc = &(sclr_get_cfg(inst)->sc);
-	odma_cfg = sclr_odma_get_cfg(inst);
+	sc = &(sclr_get_cfg(s, inst)->sc);
+	odma_cfg = sclr_odma_get_cfg(s, inst);
 
 	// skip if crop in the right tile.
 	if (sc->tile.src_r_width == 0) {
-		sclr_top_set_cfg(inst, false, false);
+		sclr_top_set_cfg(s, inst, false, false);
 		sc->tile_enable = false;
 		return false;
 	}
-	sclr_top_set_cfg(inst, true, g_fbd_cfg[inst].enable);
+	sclr_top_set_cfg(s, inst, true, g_fbd_cfg[inst].enable);
 
 	src.w = sc->tile.in_mem.w - src_offset;
 	src.h = sc->src.h;
@@ -3716,20 +3734,20 @@ bool sclr_right_tile(u8 inst, u16 src_offset)
 	dst.w = sc->tile.out.w - sc->tile.out_l_width;
 	dst.h = sc->tile.out.h;
 
-	sclr_set_input_size(inst, src, true);
-	sclr_set_crop(inst, crop, true);
-	sclr_set_output_size(inst, dst);
-	sclr_set_scale_phase(inst, sc->tile.r_ini_phase, sc->fac.v_pos);
+	sclr_set_input_size(s, inst, src, true);
+	sclr_set_crop(s, inst, crop, true);
+	sclr_set_output_size(s, inst, dst);
+	sclr_set_scale_phase(s, inst, sc->tile.r_ini_phase, sc->fac.v_pos);
 
 	odma_cfg->mem.start_x = sc->tile.dma_r_x;
 	odma_cfg->mem.start_y = sc->tile.dma_r_y;
 	odma_cfg->mem.width = dst.w;
 	odma_cfg->mem.height = dst.h;
-	sclr_odma_set_mem(inst, &odma_cfg->mem);
+	sclr_odma_set_mem(s, inst, &odma_cfg->mem);
 
 	// right tile don't do border.
 	g_bd_cfg[inst].cfg.b.enable = false;
-	sclr_border_set_cfg(inst, &g_bd_cfg[inst]);
+	sclr_border_set_cfg(s, inst, &g_bd_cfg[inst]);
 
 	TRACE_VPSS(DBG_DEBUG, "sc%d input size: w=%d h=%d\n", inst, src.w, src.h);
 	TRACE_VPSS(DBG_DEBUG, "sc%d crop size: x=%d y=%d w=%d h=%d\n", inst, crop.x, crop.y, crop.w, crop.h);
@@ -3755,10 +3773,10 @@ bool sclr_right_tile(u8 inst, u16 src_offset)
 			TRACE_VPSS(DBG_DEBUG, "right_tile: cover(%d) start.x(%d) img_size.w(%d), v_tile_l_width(%d)\n",
 				j, cover_cfg.start.b.x, cover_cfg.img_size.w, sc->tile.out_l_width);
 		}
-		sclr_cover_set_cfg(inst, j, &cover_cfg, true);
+		sclr_cover_set_cfg(s, inst, j, &cover_cfg, true);
 	}
 	for (j = 0; j < SCL_MAX_GOP_INST; ++j) {
-		gop_cfg = *sclr_gop_get_cfg(inst, j);
+		gop_cfg = *sclr_gop_get_cfg(s, inst, j);
 		for (i = 0; i < SCL_MAX_GOP_OW_INST; ++i) {
 			if (gop_cfg.gop_ctrl.raw & BIT(i)) {
 				gop_ow_cfg = gop_cfg.ow_cfg[i];
@@ -3774,20 +3792,20 @@ bool sclr_right_tile(u8 inst, u16 src_offset)
 				if (gop_ow_cfg.start.x >= sc->tile.out_l_width) {
 					gop_ow_cfg.start.x -= sc->tile.out_l_width;
 					gop_ow_cfg.end.x -= sc->tile.out_l_width;
-					sclr_gop_ow_set_cfg(inst, j, i, &gop_ow_cfg, false);
+					sclr_gop_ow_set_cfg(s, inst, j, i, &gop_ow_cfg, false);
 					continue;
 				}
 
 				// gop-window on both tile: workaround
-				_gop_tile_shift(&gop_ow_cfg, sc->tile.out_l_width, sc->tile.out.w, true);
-				sclr_gop_ow_set_cfg(inst, j, i, &gop_ow_cfg, false);
+				_gop_tile_shift(s, &gop_ow_cfg, sc->tile.out_l_width, sc->tile.out.w, true);
+				sclr_gop_ow_set_cfg(s, inst, j, i, &gop_ow_cfg, false);
 			}
 		}
 		TRACE_VPSS(DBG_DEBUG, "gop_cfg:%#x\n", gop_cfg.gop_ctrl.raw);
-		sclr_gop_set_cfg(inst, j, &gop_cfg, false);
+		sclr_gop_set_cfg(s, inst, j, &gop_cfg, false);
 	}
 	for(j = 0; j < BORDER_VPP_MAX; ++j){
-		border_vpp_cfg = *sclr_border_vpp_get_cfg(inst, j);
+		border_vpp_cfg = *sclr_border_vpp_get_cfg(s, inst, j);
 		is_need_fill = 0;
 		if(border_vpp_cfg.cfg.b.enable){
 			if(border_vpp_cfg.inside_end.x < sc->tile.out_l_width && border_vpp_cfg.outside_end.x > sc->tile.out_l_width)
@@ -3822,18 +3840,18 @@ bool sclr_right_tile(u8 inst, u16 src_offset)
 				j, border_vpp_cfg.inside_start.x, border_vpp_cfg.inside_end.x,
 				border_vpp_cfg.outside_start.x, border_vpp_cfg.outside_end.x, sc->tile.out_l_width);
 		}
-		sclr_border_vpp_set_cfg(inst, j, &border_vpp_cfg, true);
+		sclr_border_vpp_set_cfg(s, inst, j, &border_vpp_cfg, true);
 	}
 
-	_cir_tile_filter(inst, true, true, false, false);
+	_cir_tile_filter(s, inst, true, true, false, false);
 
-	sclr_reg_force_up(inst);
+	sclr_reg_force_up(s, inst);
 
 	sc->tile_enable = false;
 	return true;
 }
 
-bool sclr_down_tile(u8 inst, u16 src_offset, u8 is_right)
+bool sclr_down_tile(struct scaler *s, u8 inst, u16 src_offset, u8 is_right)
 {
 	struct sclr_scale_cfg *sc;
 	struct sclr_odma_cfg *odma_cfg;
@@ -3851,16 +3869,16 @@ bool sclr_down_tile(u8 inst, u16 src_offset, u8 is_right)
 		TRACE_VPSS(DBG_DEBUG, "for the requirement(%d)\n", inst);
 		return false;
 	}
-	sc = &(sclr_get_cfg(inst)->sc);
-	odma_cfg = sclr_odma_get_cfg(inst);
+	sc = &(sclr_get_cfg(s, inst)->sc);
+	odma_cfg = sclr_odma_get_cfg(s, inst);
 
 	// skip if crop in the right tile.
 	if (sc->v_tile.src_r_width == 0) {
-		sclr_top_set_cfg(inst, false, false);
+		sclr_top_set_cfg(s, inst, false, false);
 		sc->v_tile_enable = false;
 		return false;
 	}
-	sclr_top_set_cfg(inst, true, g_fbd_cfg[inst].enable);
+	sclr_top_set_cfg(s, inst, true, g_fbd_cfg[inst].enable);
 
 	src.w = sc->src.w;
 	src.h = sc->v_tile.in_mem.h - src_offset;
@@ -3871,13 +3889,13 @@ bool sclr_down_tile(u8 inst, u16 src_offset, u8 is_right)
 	dst.w = sc->dst.w;
 	dst.h = sc->v_tile.out.h - sc->v_tile.out_l_width;
 
-	sclr_set_input_size(inst, src, false);
-	sclr_set_crop(inst, crop, false);
-	sclr_set_output_size(inst, dst);
+	sclr_set_input_size(s, inst, src, false);
+	sclr_set_crop(s, inst, crop, false);
+	sclr_set_output_size(s, inst, dst);
 	if(is_right)
-		sclr_set_scale_phase(inst, sc->tile.r_ini_phase, sc->v_tile.r_ini_phase);
+		sclr_set_scale_phase(s, inst, sc->tile.r_ini_phase, sc->v_tile.r_ini_phase);
 	else
-		sclr_set_scale_phase(inst, sc->fac.h_pos, sc->v_tile.r_ini_phase);
+		sclr_set_scale_phase(s, inst, sc->fac.h_pos, sc->v_tile.r_ini_phase);
 
 	/*
 	 * The vertical split never moves start_x: the down tile has to stay on
@@ -3895,11 +3913,11 @@ bool sclr_down_tile(u8 inst, u16 src_offset, u8 is_right)
 	odma_cfg->mem.start_y = sc->v_tile.dma_r_y;
 	odma_cfg->mem.width = dst.w;
 	odma_cfg->mem.height = dst.h;
-	sclr_odma_set_mem(inst, &odma_cfg->mem);
+	sclr_odma_set_mem(s, inst, &odma_cfg->mem);
 
 	// down tile don't do border.
 	g_bd_cfg[inst].cfg.b.enable = false;
-	sclr_border_set_cfg(inst, &g_bd_cfg[inst]);
+	sclr_border_set_cfg(s, inst, &g_bd_cfg[inst]);
 
 	TRACE_VPSS(DBG_DEBUG, "sc%d input size: w=%d h=%d\n", inst, src.w, src.h);
 	TRACE_VPSS(DBG_DEBUG, "sc%d crop size: x=%d y=%d w=%d h=%d\n", inst, crop.x, crop.y, crop.w, crop.h);
@@ -3925,10 +3943,10 @@ bool sclr_down_tile(u8 inst, u16 src_offset, u8 is_right)
 			TRACE_VPSS(DBG_DEBUG, "down_tile: cover(%d) start.y(%d) img_size.h(%d), v_tile_l_width(%d)\n",
 				j, cover_cfg.start.b.y, cover_cfg.img_size.h, sc->v_tile.out_l_width);
 		}
-		sclr_cover_set_cfg(inst, j, &cover_cfg, false);
+		sclr_cover_set_cfg(s, inst, j, &cover_cfg, false);
 	}
 	for (j = 0; j < SCL_MAX_GOP_INST; ++j) {
-		gop_cfg = *sclr_gop_get_cfg(inst, j);
+		gop_cfg = *sclr_gop_get_cfg(s, inst, j);
 		for (i = 0; i < SCL_MAX_GOP_OW_INST; ++i) {
 			if (gop_cfg.gop_ctrl.raw & BIT(i)) {
 				gop_ow_cfg = gop_cfg.ow_cfg[i];
@@ -3944,7 +3962,7 @@ bool sclr_down_tile(u8 inst, u16 src_offset, u8 is_right)
 				 * are overwritten below.
 				 */
 				if ((is_right || sc->tile_enable) &&
-					!_gop_h_tile_filter(inst, &gop_cfg, &gop_ow_cfg, i, is_right))
+					!_gop_h_tile_filter(s, inst, &gop_cfg, &gop_ow_cfg, i, is_right))
 					continue;
 
 				// gop-window on left tile: pass
@@ -3956,20 +3974,20 @@ bool sclr_down_tile(u8 inst, u16 src_offset, u8 is_right)
 				if (gop_ow_cfg.start.y >= sc->v_tile.out_l_width) {
 					gop_ow_cfg.start.y -= sc->v_tile.out_l_width;
 					gop_ow_cfg.end.y -= sc->v_tile.out_l_width;
-					sclr_gop_ow_set_cfg(inst, j, i, &gop_ow_cfg, false);
+					sclr_gop_ow_set_cfg(s, inst, j, i, &gop_ow_cfg, false);
 					continue;
 				}
 
 				// gop-window on both tile: workaround
-				_gop_v_tile_shift(&gop_ow_cfg, sc->v_tile.out_l_width, sc->v_tile.out.h, sc->tile.out_l_width, true);
-				sclr_gop_ow_set_cfg(inst, j, i, &gop_ow_cfg, false);
+				_gop_v_tile_shift(s, &gop_ow_cfg, sc->v_tile.out_l_width, sc->v_tile.out.h, sc->tile.out_l_width, true);
+				sclr_gop_ow_set_cfg(s, inst, j, i, &gop_ow_cfg, false);
 			}
 		}
 		TRACE_VPSS(DBG_DEBUG, "gop_cfg:%#x\n", gop_cfg.gop_ctrl.raw);
-		sclr_gop_set_cfg(inst, j, &gop_cfg, false);
+		sclr_gop_set_cfg(s, inst, j, &gop_cfg, false);
 	}
 	for(j = 0; j < BORDER_VPP_MAX; ++j){
-		border_vpp_cfg = *sclr_border_vpp_get_cfg(inst, j);
+		border_vpp_cfg = *sclr_border_vpp_get_cfg(s, inst, j);
 		is_need_fill = 0;
 		if(border_vpp_cfg.cfg.b.enable){
 			if(border_vpp_cfg.inside_end.y < sc->v_tile.out_l_width && border_vpp_cfg.outside_end.y > sc->v_tile.out_l_width)
@@ -4004,7 +4022,7 @@ bool sclr_down_tile(u8 inst, u16 src_offset, u8 is_right)
 				j, border_vpp_cfg.inside_start.y, border_vpp_cfg.inside_end.y,
 				border_vpp_cfg.outside_start.y, border_vpp_cfg.outside_end.y, sc->v_tile.out_l_width);
 		}
-		sclr_border_vpp_set_cfg(inst, j, &border_vpp_cfg, false);
+		sclr_border_vpp_set_cfg(s, inst, j, &border_vpp_cfg, false);
 	}
 
 	/*
@@ -4012,21 +4030,20 @@ bool sclr_down_tile(u8 inst, u16 src_offset, u8 is_right)
 	 * tile passes and sc->tile_enable is still set while the left tile is
 	 * being processed, so the circle has to be placed on the h-tile too.
 	 */
-	_cir_tile_filter(inst, (is_right || sc->tile_enable), is_right, true, true);
-	sclr_reg_force_up(inst);
+	_cir_tile_filter(s, inst, (is_right || sc->tile_enable), is_right, true, true);
+	sclr_reg_force_up(s, inst);
 	return true;
 }
 
-
-void sclr_dump_top_register(u8 inst)
+void sclr_dump_top_register(struct scaler *s, u8 inst)
 {
 	u32 val;
-	uintptr_t top_base = reg_base + REG_SCL_TOP_BASE(inst);
 
 	if (inst >= SCL_MAX_INST)
 		TRACE_VPSS(DBG_DEBUG, "inst(%d) out of range\n", inst);
 
-	TRACE_VPSS(DBG_DEBUG, "vpss(%d) top base address=0x%lx\n", inst, top_base);
+	TRACE_VPSS(DBG_DEBUG, "vpss(%d) top base address=0x%lx\n", inst,
+		reg_base + REG_SCL_TOP_BASE(inst));
 
 	val = _reg_read(reg_base + REG_SCL_TOP_CFG1(inst));
 	TRACE_VPSS(DBG_DEBUG, "\t sc_en=%d, fbd_en=%d, dma_qos_en=0x%x\n",
@@ -4045,16 +4062,16 @@ void sclr_dump_top_register(u8 inst)
 
 }
 
-void sclr_dump_img_in_register(int inst)
+void sclr_dump_img_in_register(struct scaler *s, int inst)
 {
 	u32 val, val2;
 	union sclr_img_dbg_status status;
-	uintptr_t img_base = reg_base + REG_SCL_IMG_BASE(inst);
 
 	if (inst >= SCL_MAX_INST)
 		TRACE_VPSS(DBG_DEBUG, "inst(%d) out of range\n", inst);
 
-	TRACE_VPSS(DBG_DEBUG, "img(%d) base addr 0x%lx\n", inst, img_base);
+	TRACE_VPSS(DBG_DEBUG, "img(%d) base addr 0x%lx\n", inst,
+		reg_base + REG_SCL_IMG_BASE(inst));
 
 	val = _reg_read(reg_base + REG_SCL_IMG_CFG(inst));
 	TRACE_VPSS(DBG_DEBUG, "\t source=%d, fmt=%d, csc_en=%d\n",
@@ -4085,7 +4102,7 @@ void sclr_dump_img_in_register(int inst)
 	TRACE_VPSS(DBG_DEBUG, "\t V: addr_h=0x%x addr_l=0x%x\n",
 		val2 & 0xff, val);
 
-	status = sclr_img_get_dbg_status(inst, true);
+	status = sclr_img_get_dbg_status(s, inst, true);
 
 	TRACE_VPSS(DBG_DEBUG, "\t err_fwr_yuv(%d%d%d err_erd_yuv(%d%d%d) "
 									"lb_full_yuv(%d%d%d) lb_empty_yuv(%d%d%d)\n"
@@ -4096,16 +4113,16 @@ void sclr_dump_img_in_register(int inst)
 
 }
 
-void sclr_dump_core_register(int inst)
+void sclr_dump_core_register(struct scaler *s, int inst)
 {
 	u32 val, val2;
 	struct sclr_status status;
-	uintptr_t core_base = reg_base + REG_SCL_CORE_BASE(inst);
 
 	if (inst >= SCL_MAX_INST)
 		TRACE_VPSS(DBG_DEBUG, "sc(%d) out of range\n", inst);
 
-	TRACE_VPSS(DBG_DEBUG, "sc(%d) core base address=0x%lx\n", inst, core_base);
+	TRACE_VPSS(DBG_DEBUG, "sc(%d) core base address=0x%lx\n", inst,
+		reg_base + REG_SCL_CORE_BASE(inst));
 
 	val = _reg_read(reg_base + REG_SCL_CFG(inst));
 	TRACE_VPSS(DBG_DEBUG, "\t bypass: sc_core(%d) vgop(%d) cir(%d) dma(%d)\n",
@@ -4124,21 +4141,21 @@ void sclr_dump_core_register(int inst)
 	TRACE_VPSS(DBG_DEBUG, "\t out_w=%d out_h=%d\n",
 		val & 0x3fff, (val >> 16) & 0x3fff);
 
-	status = sclr_get_status(inst);
+	status = sclr_get_status(s, inst);
 
 	TRACE_VPSS(DBG_DEBUG, "\t crop(%d) hscale(%d) vscale(%d) gop(%d) dma(%d)\n",
 		status.crop_idle, status.hscale_idle, status.vscale_idle, status.gop_idle, status.wdma_idle);
 }
 
-void sclr_dump_odma_register(u8 inst)
+void sclr_dump_odma_register(struct scaler *s, u8 inst)
 {
 	u32 val, val2;
-	uintptr_t odma_base = reg_base + REG_SCL_ODMA_BASE(inst);
 
 	if (inst >= SCL_MAX_INST)
 		TRACE_VPSS(DBG_DEBUG, "sc(%d) out of range\n", inst);
 
-	TRACE_VPSS(DBG_DEBUG, "sc(%d) odma base address=0x%lx\n", inst, odma_base);
+	TRACE_VPSS(DBG_DEBUG, "sc(%d) odma base address=0x%lx\n", inst,
+		reg_base + REG_SCL_ODMA_BASE(inst));
 
 	_reg_write(reg_base + REG_SCL_ODMA_LATCH_LINE_CNT(inst), 0x1);
 	val = _reg_read(reg_base + REG_SCL_ODMA_LATCH_LINE_CNT(inst));
@@ -4178,7 +4195,7 @@ void sclr_dump_odma_register(u8 inst)
 		_reg_read(reg_base + REG_SCL_ODMA_HEIGHT(inst)));
 }
 
-void sclr_dump_register(u8 inst) {
+void sclr_dump_register(struct scaler *s, u8 inst) {
 	int i;
 
 	TRACE_VPSS(DBG_ERR, "---dump vpss(%d) register---\n", inst);

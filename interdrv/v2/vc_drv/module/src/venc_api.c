@@ -22,7 +22,6 @@
 #include "venc_help.h"
 #include "venc_rc.h"
 #include "platform.h"
-#include "cdma.h"
 #if defined(MEDIA_V3)
 #include "mmu.h"
 #endif
@@ -121,6 +120,7 @@ typedef struct encoder_handle
     EncOpenParam open_param;
     FrameBuffer *pst_frame_buffer;
     int stride;
+    int soc_idx;
     int core_idx;
     int channel_index;
     int min_recon_frame_count;
@@ -135,6 +135,8 @@ typedef struct encoder_handle
     // source-frame MMU mappings keyed by src_idx, plane [0]=Y [1]=Cb [2]=Cr;
     // freed in release_frame_idx once the VPU is done reading the source frame.
     vpu_buffer_t src_frame_vb[MAX_SRC_BUFFER_NUM][3];
+    // edge-api custom map MMU mappings, one per in-flight src_idx; freed on close
+    vpu_buffer_t custom_map_vb[MAX_SRC_BUFFER_NUM];
 #endif
     void *thread_handle;
     int stop_thread;
@@ -605,6 +607,41 @@ static void venc_unmap_src_frame(ENCODER_HANDLE *pst_handle, int src_idx)
         }
     }
 }
+
+/* MMU-translate the user custom map addr, like venc_map_src_plane does for
+ * source frames. Returns user_addr unchanged when MMU is off or mapping fails. */
+static PhysicalAddress venc_map_custom_map(ENCODER_HANDLE *pst_handle,
+                                           int src_idx,
+                                           PhysicalAddress user_addr,
+                                           int size)
+{
+    vpu_buffer_t *vb;
+
+    if (!mmu_is_enabled(pst_handle->core_idx) || user_addr == 0)
+        return user_addr;
+    if (src_idx < 0 || src_idx >= MAX_SRC_BUFFER_NUM)
+        return user_addr;
+
+    vb = &pst_handle->custom_map_vb[src_idx];
+
+    /* reuse cached mapping when the slot already maps this buffer */
+    if (vb->mmu_entry_num > 0 && vb->phys_addr_36bit == user_addr)
+        return vb->phys_addr;
+
+    /* drop the stale mapping for a recycled buffer */
+    if (vb->mmu_entry_num > 0)
+        mmu_free_virt_addr(pst_handle->core_idx, vb);
+
+    memset(vb, 0, sizeof(*vb));
+    vb->phys_addr = user_addr;
+    vb->size = size;
+    if (mmu_alloc_virt_addr(pst_handle->core_idx, vb) == 0)
+        return vb->phys_addr;
+
+    VLOG(ERR, "custom map mmu map failed, fall back to raw addr 0x%lx\n",
+         (unsigned long)user_addr);
+    return user_addr;
+}
 #endif
 
 static int get_frame_idx(void * handle, PhysicalAddress addr)
@@ -1066,7 +1103,7 @@ static void venc_process_bsbuf_full(void *handle)
                         (void *)pst_bsfull_info->extra_vb_buffer.virt_addr,
                         pst_bsfull_info->extra_vb_buffer.size);
 #else
-            pcie_memcpy_c2c(vb_buffer.phys_addr,
+            pcie_memcpy_c2c(pst_handle->soc_idx, vb_buffer.phys_addr,
                             pst_bsfull_info->extra_vb_buffer.phys_addr,
                             pst_bsfull_info->extra_vb_buffer.size);
 #endif
@@ -1102,7 +1139,7 @@ static void venc_process_bsbuf_full(void *handle)
             , (unsigned long)ptr_read, cur_encoded_size);
     }
 #else
-    pcie_memcpy_c2c(pst_bsfull_info->extra_vb_buffer.phys_addr + pst_bsfull_info->bs_size, ptr_read, cur_encoded_size);
+    pcie_memcpy_c2c(pst_handle->soc_idx, pst_bsfull_info->extra_vb_buffer.phys_addr + pst_bsfull_info->bs_size, ptr_read, cur_encoded_size);
 #endif
     pst_bsfull_info->bs_size += cur_encoded_size;
 }
@@ -1302,7 +1339,7 @@ static int venc_process_frame_done(void* handle, int async_mode)
                         phys_to_virt(bs_phys),
                         remain_encoded_size);
 #else
-            pcie_memcpy_c2c(pst_extra_buf_info->extra_vb_buffer.phys_addr + pst_extra_buf_info->bs_size,
+            pcie_memcpy_c2c(pst_handle->soc_idx, pst_extra_buf_info->extra_vb_buffer.phys_addr + pst_extra_buf_info->bs_size,
                             bs_phys,
                             remain_encoded_size);
 #endif
@@ -1514,15 +1551,24 @@ void *internal_venc_open(InitEncConfig *pInitEncCfg)
     int fw_size;
     Uint16 *pus_bitCode;
     int reinit_count = 0;
+    int core_idx = pInitEncCfg->socIdx * MAX_NUM_VPU_CORE_CHIP;
     VpuAttr product_attr;
+
+    /* socIdx selects the chip (hence the core) and comes from user space:
+     * refuse an out-of-range one before it is used as a core index. */
+    if (pInitEncCfg->socIdx < 0 || pInitEncCfg->socIdx >= platform_get_soc_cnt()) {
+        VLOG(ERR, "invalid socIdx %d, only %d device(s) present\n",
+             pInitEncCfg->socIdx, platform_get_soc_cnt());
+        return NULL;
+    }
 
     pus_bitCode = (Uint16 *)bit_code;
     fw_size = ARRAY_SIZE(bit_code);
 reinit:
 #ifdef MEDIA_V3
-    mmu_set_config(0, pInitEncCfg->mmuMode);
+    mmu_set_config(core_idx, pInitEncCfg->mmuMode);
 #endif
-    ret = VPU_InitWithBitcode(0, pus_bitCode, fw_size);
+    ret = VPU_InitWithBitcode(core_idx, pus_bitCode, fw_size);
     if ((ret == RETCODE_VPU_RESPONSE_TIMEOUT) && (reinit_count < 3)) {
         reinit_count++;
         goto reinit;
@@ -1531,7 +1577,7 @@ reinit:
         return NULL;
     }
 
-    ret = PrintVpuProductInfo(0, &product_attr);
+    ret = PrintVpuProductInfo(core_idx, &product_attr);
     if (ret == RETCODE_VPU_RESPONSE_TIMEOUT) {
         VLOG(ERR, "PrintVpuProductInfo failed! ret = %08x\n", ret);
         return NULL;
@@ -1542,6 +1588,8 @@ reinit:
         return NULL;
 
     set_open_param(&pst_handle->open_param, pInitEncCfg);
+    pst_handle->soc_idx = pInitEncCfg->socIdx;
+    pst_handle->core_idx = core_idx;
     pst_handle->open_param.coreIdx = pst_handle->core_idx;
     pst_handle->bframe_delay = presetGopDelay[pst_handle->open_param.EncStdParam.waveParam.gopPresetIdx];
     pst_handle->cmd_queue_depth = pInitEncCfg->s32CmdQueueDepth;
@@ -1786,6 +1834,16 @@ static int venc_op_stop(void *handle, void *arg)
     pst_handle->bitstream_buffer[0] = 0L;
     pst_handle->min_src_frame_count = 0;
 
+#ifdef MEDIA_V3
+    // release the edge-api custom map MMU mappings (see venc_map_custom_map)
+    for (i = 0; i < MAX_SRC_BUFFER_NUM; i++) {
+        if (pst_handle->custom_map_vb[i].mmu_entry_num > 0) {
+            mmu_free_virt_addr(pst_handle->core_idx, &pst_handle->custom_map_vb[i]);
+            memset(&pst_handle->custom_map_vb[i], 0, sizeof(vpu_buffer_t));
+        }
+    }
+#endif
+
     while(pst_handle->customMapBuffer && Queue_Get_Cnt(pst_handle->customMapBuffer) > 0) {
         PhysicalAddress *phys_addr = Queue_Dequeue(pst_handle->customMapBuffer);
         if (phys_addr && *phys_addr) {
@@ -1999,67 +2057,53 @@ static int venc_get_encode_header(void *handle, void *arg)
     return ret;
 }
 
-static int venc_copy_framebuf(FrameBuffer *framebuf_list, FrameBuffer *src_fb)
+static int venc_copy_framebuf(ENCODER_HANDLE *pst_handle, FrameBuffer *framebuf_list, FrameBuffer *src_fb)
 {
     vpu_buffer_t vb_buffer;
-    struct cdma_1d_param param1d;
     int y_size = src_fb->stride * src_fb->height;
 
     // copy Y buffer
     if(!framebuf_list->bufY) {
         memset(&vb_buffer, 0, sizeof(vpu_buffer_t));
         vb_buffer.size = y_size;
-        vdi_allocate_dma_memory(0, &vb_buffer, "ENC_FRAMEBUF", 0);
+        vdi_allocate_dma_memory(pst_handle->core_idx, &vb_buffer, "ENC_FRAMEBUF", 0);
         framebuf_list->bufY = vb_buffer.phys_addr;
     }
-    param1d.data_type = CDMA_DATA_TYPE_8BIT;
-    param1d.src_addr = src_fb->bufY;
-    param1d.dst_addr = framebuf_list->bufY;
-    param1d.len = y_size;
-    cdma_copy1d(&param1d);
+    platform_memcpy_1d(pst_handle->soc_idx, framebuf_list->bufY, src_fb->bufY, y_size);
     src_fb->bufY = framebuf_list->bufY;
-    VLOG(INFO, "copy Y data src:0x%lx dst:0x%lx size:%d\n", param1d.src_addr, param1d.dst_addr, param1d.len);
+    VLOG(INFO, "copy Y data src:0x%lx dst:0x%lx size:%d\n", src_fb->bufY, framebuf_list->bufY, y_size);
 
     // copy Cb\Cr buffer
     if(!src_fb->cbcrInterleave) {
         if(!framebuf_list->bufCb) {
             vb_buffer.size = y_size / 4;
-            vdi_allocate_dma_memory(0, &vb_buffer, "ENC_FRAMEBUF", 0);
+            vdi_allocate_dma_memory(pst_handle->core_idx, &vb_buffer, "ENC_FRAMEBUF", 0);
             framebuf_list->bufCb = vb_buffer.phys_addr;
         }
-        param1d.src_addr = src_fb->bufCb;
-        param1d.dst_addr = framebuf_list->bufCb;
-        param1d.len = y_size / 4;
-        cdma_copy1d(&param1d);
+        platform_memcpy_1d(pst_handle->soc_idx, framebuf_list->bufCb, src_fb->bufCb, y_size / 4);
         src_fb->bufCb = framebuf_list->bufCb;
-        VLOG(INFO, "copy Cb data src:0x%lx dst:0x%lx size:%d\n", param1d.src_addr, param1d.dst_addr, param1d.len);
+        VLOG(INFO, "copy Cb data src:0x%lx dst:0x%lx size:%d\n", src_fb->bufCb, framebuf_list->bufCb, y_size / 4);
 
         if(!framebuf_list->bufCr) {
             vb_buffer.size = y_size / 4;
-            vdi_allocate_dma_memory(0, &vb_buffer, "ENC_FRAMEBUF", 0);
+            vdi_allocate_dma_memory(pst_handle->core_idx, &vb_buffer, "ENC_FRAMEBUF", 0);
             framebuf_list->bufCr = vb_buffer.phys_addr;
         }
-        param1d.src_addr = src_fb->bufCr;
-        param1d.dst_addr = framebuf_list->bufCr;
-        param1d.len = y_size / 4;
-        cdma_copy1d(&param1d);
+        platform_memcpy_1d(pst_handle->soc_idx, framebuf_list->bufCr, src_fb->bufCr, y_size / 4);
         src_fb->bufCr = framebuf_list->bufCr;
-        VLOG(INFO, "copy Cr data src:0x%lx dst:0x%lx size:%d\n", param1d.src_addr, param1d.dst_addr, param1d.len);
+        VLOG(INFO, "copy Cr data src:0x%lx dst:0x%lx size:%d\n", src_fb->bufCr, framebuf_list->bufCr, y_size / 4);
     }
     else {
         if(!framebuf_list->bufCb) {
             vb_buffer.size = y_size / 2;
-            vdi_allocate_dma_memory(0, &vb_buffer, "ENC_FRAMEBUF", 0);
+            vdi_allocate_dma_memory(pst_handle->core_idx, &vb_buffer, "ENC_FRAMEBUF", 0);
             framebuf_list->bufCb = vb_buffer.phys_addr;
             framebuf_list->bufCr = 0;
         }
-        param1d.src_addr = src_fb->bufCb;
-        param1d.dst_addr = framebuf_list->bufCb;
-        param1d.len = y_size / 2;
-        cdma_copy1d(&param1d);
+        platform_memcpy_1d(pst_handle->soc_idx, framebuf_list->bufCb, src_fb->bufCb, y_size / 2);
         src_fb->bufCb = framebuf_list->bufCb;
         src_fb->bufCr = framebuf_list->bufCr;
-        VLOG(INFO, "copy Cb data src:0x%lx dst:0x%lx size:%d\n", param1d.src_addr, param1d.dst_addr, param1d.len);
+        VLOG(INFO, "copy Cb data src:0x%lx dst:0x%lx size:%d\n", src_fb->bufCb, framebuf_list->bufCb, y_size / 2);
     }
 
     return 0;
@@ -2088,7 +2132,7 @@ static int venc_build_enc_param(ENCODER_HANDLE *pst_handle, EncOnePicCfg *pPicCf
 
     if (pPicCfg->src_end == 0) {
         if (pPicCfg->src_idx < 0) {
-            if (vb_phys_addr2handle(pst_fb->bufY) == VB_INVALID_HANDLE) {
+            if (platform_vb_phys_addr2handle(pst_handle->soc_idx, pst_fb->bufY) == VB_INVALID_HANDLE) {
                 Queue_Enqueue(pst_handle->free_stream_buffer, addr);
                 return RETCODE_INVALID_PARAM;
             }
@@ -2134,7 +2178,7 @@ static int venc_build_enc_param(ENCODER_HANDLE *pst_handle, EncOnePicCfg *pPicCf
             osal_memset(pst_handle->framebuf_list, 0, (pst_handle->min_src_frame_count + 1) * sizeof(FrameBuffer));
         }
 
-        venc_copy_framebuf(&pst_handle->framebuf_list[src_idx], pst_fb);
+        venc_copy_framebuf(pst_handle, &pst_handle->framebuf_list[src_idx], pst_fb);
     }
 
     pst_enc_param->sourceFrame = pst_fb;
@@ -2190,6 +2234,23 @@ static int venc_build_enc_param(ENCODER_HANDLE *pst_handle, EncOnePicCfg *pPicCf
     if (pEncParam->isCustomMapFlag == TRUE) {
         // enc_param.customMapOpt.
         memcpy(&pst_enc_param->customMapOpt, &pEncParam->customMapOpt, sizeof(WaveCustomMapOpt));
+#ifdef MEDIA_V3
+        // edge path: translate the raw user addr for the firmware;
+        // input_frame[].custom_map_addr stays raw for userspace recycling
+        if (pEncParam->edge_api_enable == TRUE &&
+            pst_enc_param->customMapOpt.addrCustomMap != 0 &&
+            mmu_is_enabled(pst_handle->core_idx)) {
+            int map_size = (pst_handle->open_param.bitstreamFormat == STD_AVC)
+                           ? (VPU_ALIGN16(pst_handle->open_param.picWidth) >> 4) *
+                             (VPU_ALIGN16(pst_handle->open_param.picHeight) >> 4)
+                           : ((VPU_ALIGN64(pst_handle->open_param.picWidth) >> 6) *
+                             (VPU_ALIGN64(pst_handle->open_param.picHeight) >> 6)) * 8;
+            pst_enc_param->customMapOpt.addrCustomMap =
+                venc_map_custom_map(pst_handle, src_idx,
+                                    pEncParam->customMapOpt.addrCustomMap,
+                                    map_size);
+        }
+#endif
         pEncParam->isCustomMapFlag = FALSE;
     }
     return 0;

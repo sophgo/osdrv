@@ -13,6 +13,7 @@
 #ifndef _VPU_CONFIG_H_
 #define _VPU_CONFIG_H_
 #include "../config.h"
+#include "platform.h"
 
 
 #define ENC_STREAM_BUF_COUNT 5
@@ -51,7 +52,7 @@
 #define MAX_INST_HANDLE_SIZE            48              /* DO NOT CHANGE THIS VALUE */
 #define MAX_NUM_INSTANCE                32
 
-#define MAX_NUM_SOPHON_SOC             	1
+/* MAX_NUM_SOPHON_SOC/CARDS/CHIPS are defined in ion.h (via platform.h). */
 #if defined(MEDIA_V3)
 #define MAX_NUM_VPU_CORE_CHIP           5           /* cv84x6 has 5 cores: 1 encoder and 4 decoder */
 #define MAX_NUM_MMU_ENTRY               4096
@@ -208,4 +209,3 @@
 #define VENC_STAT_CYCLES_CLK        575000000
 #endif
 #endif  /* _VPU_CONFIG_H_ */
-

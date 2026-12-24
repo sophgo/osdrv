@@ -536,6 +536,75 @@ static int _drv_venc_init_ctx_handle(void)
     return 0;
 }
 
+/* The channel tables are indexed by the channel number, and the range of valid
+ * channel numbers grows with the number of chips present (vc_drv.c accepts
+ * VENC_MAX_CHN_NUM channels per chip). Size the tables for the chips that are
+ * actually present, so they always match that range check, instead of reserving
+ * the compile-time maximum: about 110 KB per chip. Called once per chip detected
+ * (vc_drv_set_socnum) and again before a channel is created. */
+static DEFINE_MUTEX(venc_chn_arrays_lock);
+
+int venc_chn_arrays_grow(int soc_cnt)
+{
+    venc_chn_context **chn_handle;
+    unsigned int *chn_status;
+    venc_vb_ctx *vb_ctx;
+    unsigned int cap, i;
+
+    if (handle == NULL)
+        return -1;
+    if (soc_cnt < 1)
+        soc_cnt = 1;
+
+    mutex_lock(&venc_chn_arrays_lock);
+    cap = VENC_MAX_CHN_NUM * soc_cnt;
+    if (handle->chn_cap >= cap) {
+        mutex_unlock(&venc_chn_arrays_lock);
+        return 0;
+    }
+
+    chn_handle = vzalloc(cap * sizeof(*chn_handle));
+    chn_status = vzalloc(cap * sizeof(*chn_status));
+    vb_ctx = vzalloc(cap * sizeof(*vb_ctx));
+    if (!chn_handle || !chn_status || !vb_ctx)
+        goto nomem;
+
+    if (handle->chn_cap) {
+        /* keep the channels that already exist */
+        memcpy(chn_handle, handle->chn_handle, handle->chn_cap * sizeof(*chn_handle));
+        memcpy(chn_status, handle->chn_status, handle->chn_cap * sizeof(*chn_status));
+        memcpy(vb_ctx, vencVbCtx, handle->chn_cap * sizeof(*vb_ctx));
+        /* each channel caches a pointer into the old vb table: point it at the new one */
+        for (i = 0; i < handle->chn_cap; i++) {
+            if (chn_handle[i])
+                chn_handle[i]->pVbCtx = &vb_ctx[i];
+        }
+    }
+
+    vfree(handle->chn_handle);
+    vfree(handle->chn_status);
+    vfree(vencVbCtx);
+    handle->chn_handle = chn_handle;
+    handle->chn_status = chn_status;
+    handle->chn_cap = cap;
+    vencVbCtx = vb_ctx;
+    mutex_unlock(&venc_chn_arrays_lock);
+    return 0;
+
+nomem:
+    vfree(chn_handle);
+    vfree(chn_status);
+    vfree(vb_ctx);
+    mutex_unlock(&venc_chn_arrays_lock);
+    DRV_VENC_ERR("no memory for %u encoder channels\n", cap);
+    return -ENOMEM;
+}
+
+unsigned int venc_chn_capacity(void)
+{
+    return handle ? handle->chn_cap : 0;
+}
+
 
 int drv_venc_init(void)
 {
@@ -548,7 +617,9 @@ int drv_venc_init(void)
         s32Ret = DRV_ERR_VENC_NOMEM;
     }
 
-    vencVbCtx = vzalloc(VENC_MAX_CHN_NUM*sizeof(venc_vb_ctx));
+    /* one chip's worth from the start (all the SoC has); more chips grow it */
+    if (s32Ret == 0)
+        s32Ret = venc_chn_arrays_grow(1);
     return s32Ret;
 }
 
@@ -556,8 +627,11 @@ void drv_venc_deinit(void)
 {
     base_unregister_recv_cb(ID_VENC);
 
-    if(handle)
+    if (handle) {
+        vfree(handle->chn_handle);
+        vfree(handle->chn_status);
         MEM_FREE(handle);
+    }
     handle = NULL;
 
     if (vencVbCtx)
@@ -2645,7 +2719,16 @@ static int _drv_process_result(venc_chn_context *pChnHandle,
             ptr_stream = ppack->pu8Addr;
 #else
             ptr_stream = vzalloc(ppack->u32Len);
-            pcie_memcpy_d2s(ptr_stream, ppack->u64PhyAddr, ppack->u32Len);
+            {
+                uint64_t read_addr = ppack->u64PhyAddr;
+#ifdef MEDIA_V3
+                /* u64PhyAddr is the VPU MMU virtual addr; u64RealPhyAddr is the
+                 * translated DDR phys the CDMA must use. Fall back when 0. */
+                if (ppack->u64RealPhyAddr)
+                    read_addr = ppack->u64RealPhyAddr;
+#endif
+                pcie_memcpy_d2s(pVencAttr->u8SocIdx, ptr_stream, read_addr, ppack->u32Len);
+            }
 #endif
             for (j = (ppack->u32Len - ppack->u32Offset - 1); j > 0; j--) {
                 unsigned char *tmp_ptr = ptr_stream + ppack->u32Offset + j;
@@ -4099,7 +4182,7 @@ int drv_venc_destroy_chn(venc_chn VeChn)
         venc_chn i = 0;
         unsigned char bFreeVencHandle = 1;
 
-        for (i = 0; i < VENC_MAX_CHN_NUM; i++) {
+        for (i = 0; i < handle->chn_cap; i++) {
             if (handle->chn_handle[i] != NULL) {
                 bFreeVencHandle = 0;
                 break;

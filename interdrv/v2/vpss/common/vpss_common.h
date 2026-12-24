@@ -1,13 +1,16 @@
 #ifndef _VPSS_COMMON_H_
 #define _VPSS_COMMON_H_
 
-#include <linux/version.h>
+#include <linux/minmax.h>
 
 #define VIP_ALIGNMENT 0x40
 #define GOP_ALIGNMENT 0x10
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
+#ifndef MIN
 #define MIN(a, b) (((a) < (b))?(a):(b))
+#endif
+
+#ifndef MAX
 #define MAX(a, b) (((a) > (b))?(a):(b))
 #endif
 

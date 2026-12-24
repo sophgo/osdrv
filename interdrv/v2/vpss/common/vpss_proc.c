@@ -1,32 +1,30 @@
-#include <linux/slab.h>
 #include <linux/proc_fs.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
 #include <linux/utsname.h>
 
-#include "base_ctx.h"
-
 #include "vpss_debug.h"
 #include "vpss_proc.h"
-#include "vpss_common.h"
-#include "scaler.h"
 #include "vpss_core.h"
 #include "vpss_hal.h"
 #include "vpss.h"
 
 // for proc info
-static int proc_vpss_mode;
 static const char * const vb_source[] = {"CommonVB", "UserVB", "UserIon"};
-#ifdef MEDIA_V3
+#if defined(MEDIA_V3) || defined(PLATFORM_PCIE)
 #define VPSS_PROC_NAME          "vpss"
 #define VPP_PROC_NAME          "vppinfo"
+#else
+#define VPSS_PROC_NAME          "soph/vpss"
+#define VPP_PROC_NAME          "soph/vppinfo"
+#endif
+
+#ifdef MEDIA_V3
 static const char * const vpss_name[] = {"vpss_t0", "vpss_t1", "vpss_t2", "vpss_t3",
 										"vpss_t4", "vpss_t5", "vpss_t6", "vpss_t7",
 										"vpss_t8", "vpss_t9", "vpss_t10", "vpss_t11",
 										"vpss_d"};
 #else
-#define VPSS_PROC_NAME          "soph/vpss"
-#define VPP_PROC_NAME          "soph/vppinfo"
 static const char * const vpss_name[] = {"vpss_v0", "vpss_v1", "vpss_v2", "vpss_v3",
 										"vpss_t0", "vpss_t1", "vpss_t2", "vpss_t3",
 										"vpss_d0", "vpss_d1"};
@@ -35,7 +33,7 @@ static const char * const vpss_name[] = {"vpss_v0", "vpss_v1", "vpss_v2", "vpss_
 /*************************************************************************
  *	VPSS proc functions
  *************************************************************************/
-#ifndef MEDIA_V3
+#if !defined(MEDIA_V3) && !defined(PLATFORM_PCIE)
 static void _pix_fmt_to_string(pixel_format_e pix_fmt, char *str, int len)
 {
 	switch (pix_fmt) {
@@ -180,6 +178,7 @@ static void _pix_fmt_to_string(pixel_format_e pix_fmt, char *str, int len)
 	}
 }
 #endif
+#ifndef PLATFORM_PCIE
 static int vpss_ctx_proc_show(struct seq_file *m, void *v)
 {
 	int i;
@@ -192,11 +191,7 @@ static int vpss_ctx_proc_show(struct seq_file *m, void *v)
 	char c[32];
 	struct vpss_device *dev = (struct vpss_device *)m->private;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
-	seq_printf(m, "\nModule: [VPSS], Build Time[%s]\n", UTS_VERSION);
-#else
 	seq_printf(m, "\nModule: [VPSS], Build Time[%s]\n", utsname()->version);
-#endif
 #ifndef MEDIA_V3
 	vpss_ctx = vpss_get_ctx();
 	vpss_get_mod_param(&mod_param);
@@ -467,6 +462,77 @@ static int vpss_ctx_proc_show(struct seq_file *m, void *v)
 	return 0;
 }
 
+static int vpss_proc_show(struct seq_file *m, void *v)
+{
+	return vpss_ctx_proc_show(m, v);
+}
+
+static ssize_t vpss_proc_write(struct file *file, const char __user *user_buf, size_t count, loff_t *ppos)
+{
+	char proc_input_data[32] = {'\0'};
+
+	if (user_buf == NULL || count >= sizeof(proc_input_data)) {
+		pr_err("Invalid input value\n");
+		return -EINVAL;
+	}
+
+	if (copy_from_user(proc_input_data, user_buf, count)) {
+		pr_err("copy_from_user fail\n");
+		return -EFAULT;
+	}
+
+	return count;
+}
+
+static int vpss_proc_open(struct inode *inode, struct file *file)
+{
+#if (KERNEL_VERSION(5, 17, 0) <= LINUX_VERSION_CODE)
+	return single_open(file, vpss_proc_show, pde_data(inode));
+#else
+	return single_open(file, vpss_proc_show, PDE_DATA(inode));
+#endif
+}
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
+static const struct proc_ops vpss_proc_fops = {
+	.proc_open = vpss_proc_open,
+	.proc_read = seq_read,
+	.proc_write = vpss_proc_write,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+#else
+static const struct file_operations vpss_proc_fops = {
+	.owner = THIS_MODULE,
+	.open = vpss_proc_open,
+	.read = seq_read,
+	.write = vpss_proc_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+#endif
+
+int vpss_proc_init(struct vpss_device *dev)
+{
+	struct proc_dir_entry *entry;
+
+	entry = proc_create_data(VPSS_PROC_NAME, 0644, NULL,
+				 &vpss_proc_fops, dev);
+	if (!entry) {
+		TRACE_VPSS(DBG_ERR, "vpss proc creation failed\n");
+		return -ENOMEM;
+	}
+
+	return 0;
+}
+
+int vpss_proc_remove(struct vpss_device *dev)
+{
+	remove_proc_entry(VPSS_PROC_NAME, NULL);
+	return 0;
+}
+#endif
+
 static int vpp_ctx_proc_show(struct seq_file *m, void *v)
 {
 	int i, total_fps = 0;
@@ -490,12 +556,13 @@ static int vpp_ctx_proc_show(struct seq_file *m, void *v)
 #ifdef MEDIA_V3
 		int j;
 		int sysc_cap_int = dev->vpss_cores[i].int_cnt > 1000 ? 1000 : dev->vpss_cores[i].int_cnt;
-		int sysc_cap_avg_val;
+		int sysc_cap_avg_val = 0;
 		long sysc_cap_sum_val = 0;
 
 		for (j = 0; j < sysc_cap_int; j++)
 			sysc_cap_sum_val += dev->vpss_cores[i].sysc_cap_dur_val[j];
-		sysc_cap_avg_val = sysc_cap_sum_val / sysc_cap_int;
+		if (sysc_cap_int)
+			sysc_cap_avg_val = sysc_cap_sum_val / sysc_cap_int;
 #endif
 
 		memset(c, 0, sizeof(c));
@@ -525,7 +592,9 @@ static int vpp_ctx_proc_show(struct seq_file *m, void *v)
 			dev->vpss_cores[i].timeout_cnt,
 #ifdef MEDIA_V3
 			dev->vpss_cores[i].fps,
-			dev->vpss_cores[i].sysc_cap_dur_val[(dev->vpss_cores[i].int_cnt-1)%1000],
+			dev->vpss_cores[i].sysc_cap_dur_val[
+				dev->vpss_cores[i].int_cnt ?
+				(dev->vpss_cores[i].int_cnt - 1) % 1000 : 0],
 			sysc_cap_avg_val);
 #else
 			dev->vpss_cores[i].fps);
@@ -615,50 +684,17 @@ static int vpp_ctx_proc_show(struct seq_file *m, void *v)
                 (int)(dev->vpss_cores[i].duty_ratio_long / ts.tv_sec));
 	}
 
-	return 0;
-}
+#if defined(MEDIA_V3) && !defined(PLATFORM_PCIE)
+	seq_puts(m, "\n-------------------------------VPSS BW INFO-------------------------\n");
+	vpss_bw_dump(m);
+#endif
 
-static int vpss_proc_show(struct seq_file *m, void *v)
-{
-	// show driver status if vpss_mode == 1
-	//if (proc_vpss_mode) {
-	//}
-	return vpss_ctx_proc_show(m, v);
+	return 0;
 }
 
 static int vpp_proc_show(struct seq_file *m, void *v)
 {
-
 	return vpp_ctx_proc_show(m, v);
-}
-
-static ssize_t vpss_proc_write(struct file *file, const char __user *user_buf, size_t count, loff_t *ppos)
-{
-	char proc_input_data[32] = {'\0'};
-
-	if (user_buf == NULL || count >= sizeof(proc_input_data)) {
-		pr_err("Invalid input value\n");
-		return -EINVAL;
-	}
-
-	if (copy_from_user(proc_input_data, user_buf, count)) {
-		pr_err("copy_from_user fail\n");
-		return -EFAULT;
-	}
-
-	if (kstrtoint(proc_input_data, 10, &proc_vpss_mode))
-		proc_vpss_mode = 0;
-
-	return count;
-}
-
-static int vpss_proc_open(struct inode *inode, struct file *file)
-{
-#if (KERNEL_VERSION(5, 17, 0) <= LINUX_VERSION_CODE)
-	return single_open(file, vpss_proc_show, pde_data(inode));
-#else
-	return single_open(file, vpss_proc_show, PDE_DATA(inode));
-#endif
 }
 
 static ssize_t vpp_proc_write(struct file *file, const char __user *user_buf, size_t count, loff_t *ppos)
@@ -688,25 +724,6 @@ static int vpp_proc_open(struct inode *inode, struct file *file)
 }
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
-static const struct proc_ops vpss_proc_fops = {
-	.proc_open = vpss_proc_open,
-	.proc_read = seq_read,
-	.proc_write = vpss_proc_write,
-	.proc_lseek = seq_lseek,
-	.proc_release = single_release,
-};
-#else
-static const struct file_operations vpss_proc_fops = {
-	.owner = THIS_MODULE,
-	.open = vpss_proc_open,
-	.read = seq_read,
-	.write = vpss_proc_write,
-	.llseek = seq_lseek,
-	.release = single_release,
-};
-#endif
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 static const struct proc_ops vpp_proc_fops = {
 	.proc_open = vpp_proc_open,
 	.proc_read = seq_read,
@@ -725,31 +742,11 @@ static const struct file_operations vpp_proc_fops = {
 };
 #endif
 
-int vpss_proc_init(struct vpss_device *dev)
+int vpp_proc_init(struct proc_dir_entry *proc_dir, struct vpss_device *dev)
 {
 	struct proc_dir_entry *entry;
 
-	entry = proc_create_data(VPSS_PROC_NAME, 0644, NULL,
-				 &vpss_proc_fops, dev);
-	if (!entry) {
-		TRACE_VPSS(DBG_ERR, "vpss proc creation failed\n");
-		return -ENOMEM;
-	}
-
-	return 0;
-}
-
-int vpss_proc_remove(struct vpss_device *dev)
-{
-	remove_proc_entry(VPSS_PROC_NAME, NULL);
-	return 0;
-}
-
-int vpp_proc_init(struct vpss_device *dev)
-{
-	struct proc_dir_entry *entry;
-
-	entry = proc_create_data(VPP_PROC_NAME, 0644, NULL,
+	entry = proc_create_data(VPP_PROC_NAME, 0644, proc_dir,
 				 &vpp_proc_fops, dev);
 	if (!entry) {
 		TRACE_VPSS(DBG_ERR, "vpss proc creation failed\n");
@@ -759,8 +756,8 @@ int vpp_proc_init(struct vpss_device *dev)
 	return 0;
 }
 
-int vpp_proc_remove(struct vpss_device *dev)
+int vpp_proc_remove(struct proc_dir_entry *proc_dir, struct vpss_device *dev)
 {
-	remove_proc_entry(VPP_PROC_NAME, NULL);
+	remove_proc_entry(VPP_PROC_NAME, proc_dir);
 	return 0;
 }

@@ -20,19 +20,24 @@
 #include "vb.h"
 #include "bind.h"
 #include "ion.h"
+#ifndef PLATFORM_PCIE
 #include "vb_proc.h"
 #include "log_proc.h"
 #include "sys_proc.h"
+#endif
 #include "base_debug.h"
+#include "base_common.h"
 
 #ifndef UNUSED
 #define UNUSED(x) ((void)(x))
 #endif
 
+u32 base_log_lv = DBG_WARN;
+module_param(base_log_lv, int, 0644);
+
+#ifndef PLATFORM_PCIE
 #define BASE_CLASS_NAME "soph-base"
 #define BASE_DEV_NAME "soph-base"
-
-u32 base_log_lv = DBG_WARN;
 
 static atomic_t open_count = ATOMIC_INIT(0);
 
@@ -47,8 +52,6 @@ struct base_device {
 
 static struct proc_dir_entry *proc_dir;
 static struct class *pbase_class;
-
-module_param(base_log_lv, int, 0644);
 
 static int base_open(struct inode *inode, struct file *filp)
 {
@@ -363,4 +366,24 @@ module_init(base_init);
 module_exit(base_exit);
 #if LINUX_VERSION_CODE > KERNEL_VERSION(6, 0, 0)
 MODULE_IMPORT_NS(DMA_BUF);
+#endif
+#else
+int drv_base_init(void)
+{
+	if (vb_create_instance()) {
+		TRACE_BASE(DBG_ERR, "vb_create_instance failed\n");
+		return -ENOMEM;
+	}
+	bind_init();
+	TRACE_BASE(DBG_WARN, "base init done\n");
+	return 0;
+}
+
+int drv_base_deinit(void)
+{
+	bind_deinit();
+	vb_destroy_instance();
+	vb_cleanup();
+	return 0;
+}
 #endif

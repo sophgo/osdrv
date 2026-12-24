@@ -16,6 +16,10 @@
 
 static JPUCap   g_JpuAttributes;
 extern jpu_inst_info_t jpu_inst_info[MAX_NUM_JPU_CORE];
+/* Number of JPU cores on the devices that are actually present.
+ * The devices do not change after the driver is loaded, so loops must
+ * stop there instead of walking every possible core slot. */
+extern int get_max_num_jpu_core(void);
 
 static u64 jpuapi_get_current_time(void)
 {
@@ -242,7 +246,7 @@ JpgRet JPU_Init(void)
     }
 
     //jdi_log(core_idx, JDI_LOG_CMD_INIT, 1, 0);
-    for (core_idx = 0; core_idx < MAX_NUM_JPU_CORE; core_idx++) {
+    for (core_idx = 0; core_idx < get_max_num_jpu_core(); core_idx++) {
         val = JpuReadInstRegExt(core_idx, 0, MJPEG_VERSION_INFO_REG);
         // JPU Capabilities
         g_JpuAttributes.productId    = (val>>24) & 0xf;
@@ -264,7 +268,7 @@ void JPU_DeInit(void)
 
     JpgEnterLockEx();
     if (jdi_get_task_num() == 1) {
-        for (core_idx = 0; core_idx < MAX_NUM_JPU_CORE; core_idx++) {
+        for (core_idx = 0; core_idx < get_max_num_jpu_core(); core_idx++) {
             JpuWriteRegExt(core_idx,MJPEG_INST_CTRL_START_REG, 0);
             if (jdi_wait_inst_ctrl_busy(core_idx, JPU_INST_CTRL_TIMEOUT_MS, MJPEG_INST_CTRL_STATUS_REG, INST_CTRL_IDLE) == -1) {// wait for INST_CTRL become IDLE
                 JLOG(WARN, "coreidx:%d inst_ctrl_busy fail", core_idx);
@@ -1918,11 +1922,11 @@ JpgRet JPU_EncGiveCommand(
     return JPG_RET_SUCCESS;
 }
 
-int JPU_RequestCore(int timeout)
+int JPU_RequestCore(int soc_idx, int timeout)
 {
     int core_idx;
 
-    core_idx = jdi_request_core(timeout);
+    core_idx = jdi_request_core(soc_idx, timeout);
     if (core_idx >= 0) {
         // + make fsm of instance controller to IDLE
         JpuWriteInstReg(core_idx, 0, MJPEG_PIC_START_REG, 0);

@@ -1,10 +1,7 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
-#include <linux/i2c.h>
 #include <linux/interrupt.h>
-#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
-#include <linux/proc_fs.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/io.h>
@@ -14,24 +11,18 @@
 #include <linux/dma-buf.h>
 #include <linux/version.h>
 
-#include "base_ctx.h"
-
 #include <vi_sys.h>
 #include <base_cb.h>
 #include <base_ctx.h>
 #include <ldc_cb.h>
-#include <vi_cb.h>
 #include <rgn_cb.h>
 
-#include "vi_sys.h"
 #include "vo_sys.h"
 #include "base_common.h"
-#include "vpss_common.h"
 #include "scaler.h"
 #include "vpss.h"
 #include "vpss_debug.h"
 #include "vpss_core.h"
-#include "vo_cb.h"
 #include "vpss_ioctl.h"
 #include "vpss_rgn_ctrl.h"
 #include "vpss_proc.h"
@@ -39,12 +30,17 @@
 #define VPSS_DEV_NAME "soph-vpss"
 
 u32 vpss_log_lv = DBG_WARN;
+struct vpss_device *g_vpss_dev;
 
-static atomic_t open_count = ATOMIC_INIT(0);
+static atomic_t open_count __maybe_unused = ATOMIC_INIT(0);
 struct device *device;
 #ifdef MEDIA_V3
 #define REG_NUM 5
+#ifdef PLATFORM_PCIE
+int hw_mask = 0xfff; //default vpss_t
+#else
 int hw_mask = 0x1fff; //default vpss_t + vpss_d
+#endif
 static const char *const vpss_name[] = {"vpss_t0", "vpss_t1", "vpss_t2",
 										"vpss_t3", "vpss_t4", "vpss_t5",
 										"vpss_t6", "vpss_t7", "vpss_t8",
@@ -102,7 +98,7 @@ module_param(vpss_log_lv, int, 0644);
 
 module_param(hw_mask, int, 0644);
 
-#ifdef MEDIA_V3
+#if defined(MEDIA_V3) && !defined(PLATFORM_PCIE)
 u32 get_diff_in_us(struct timespec64 t1, struct timespec64 t2)
 {
 	struct timespec64 ts_delta = timespec64_sub(t2, t1);
@@ -114,6 +110,7 @@ u32 get_diff_in_us(struct timespec64 t1, struct timespec64 t2)
 }
 #endif
 
+#ifndef PLATFORM_PCIE
 static void vpss_timer_core_update(void *data)
 {
 	u8 i;
@@ -142,10 +139,10 @@ static void vpss_timer_core_update(void *data)
 		pre_int[i] = dev->vpss_cores[i].int_cnt;
 	}
 }
-#ifndef MEDIA_V3
+#endif
+#if !defined(MEDIA_V3) && !defined(PLATFORM_PCIE)
 int vpss_core_cb(void *dev, enum enum_modules_id caller, u32 cmd, void *arg)
 {
-	//struct vpss_device *vpss_dev = (struct vpss_device *)dev;
 	int rc = -1;
 
 	switch (cmd) {
@@ -179,9 +176,7 @@ int vpss_core_cb(void *dev, enum enum_modules_id caller, u32 cmd, void *arg)
 
 	case VPSS_CB_ONLINE_ERR_HANDLE:
 	{
-		//struct sc_err_handle_cb *err_cb_para = (struct sc_err_handle_cb *)arg;
 
-		//sc_vi_err_cb(err_cb_para, vdev);
 		rc = 0;
 		break;
 	}
@@ -268,7 +263,8 @@ int vpss_core_cb(void *dev, enum enum_modules_id caller, u32 cmd, void *arg)
 		vpss_grp vpss_grp = attr->chn.dev_id;
 		vpss_chn vpss_chn = attr->chn.chn_id;
 
-		rc = vpss_get_rgn_ow_addr(vpss_grp, vpss_chn, attr->layer, attr->handle, &attr->addr);
+		rc = vpss_get_rgn_ow_addr(dev, vpss_grp, vpss_chn,
+				attr->layer, attr->handle, &attr->addr);
 		break;
 	}
 
@@ -336,18 +332,20 @@ static int vpss_core_register_cb(struct vpss_device *dev)
 }
 #endif
 
-static irqreturn_t vpss_isr(int irq, void *data)
+irqreturn_t vpss_isr(int irq, void *data)
 {
 	union sclr_intr intr_status;
 	struct vpss_core *core = (struct vpss_core *)data;
+	struct vpss_device *dev = container_of(core, struct vpss_device,
+					       vpss_cores[core->vpss_type]);
 	u8 vpss_idx = core->vpss_type;
 
 	if (core->irq_num != irq) {
 		TRACE_VPSS(DBG_ERR, "irq(%d) Error.\n", irq);
 		return IRQ_HANDLED;
 	}
-	intr_status = sclr_intr_status(vpss_idx);
-	sclr_intr_clr(vpss_idx, intr_status);
+	intr_status = sclr_intr_status(dev->scaler, vpss_idx);
+	sclr_intr_clr(dev->scaler, vpss_idx, intr_status);
 
 	if(intr_status.b.img_in_frame_end == 1)
 		core->intr_status |= INTR_IMG_IN;
@@ -357,26 +355,19 @@ static irqreturn_t vpss_isr(int irq, void *data)
 	TRACE_VPSS(DBG_DEBUG, "vpss(%d), irq(%d), status(0x%x)\n",
 		vpss_idx, irq, intr_status.raw);
 
+#ifndef PLATFORM_PCIE
 	if (intr_status.b.cmdq_end == 1) {
-		sclr_clr_cmdq(vpss_idx);
+		sclr_clr_cmdq(dev->scaler, vpss_idx);
 		vpss_cmdq_irq_handler(core);
 		return IRQ_HANDLED;
 	}
+#endif
 
 	if ((core->intr_status & INTR_IMG_IN) &&
 		(core->intr_status & INTR_SC)) {
-		//struct sclr_img_checksum_status img_status;
 		struct sclr_core_checksum_status sc_status;
 
-		//sclr_img_get_checksum_status(vpss_idx, &img_status);
-		//TRACE_VPSS(DBG_DEBUG, "checksum en(%d)\n", img_status.checksum_base.b.enable);
-		//TRACE_VPSS(DBG_DEBUG, "checksum axi_read_data(0x%x)\n", img_status.axi_read_data);
-		//TRACE_VPSS(DBG_DEBUG, "checksum output_data(0x%x)\n", img_status.checksum_base.b.output_data);
-		sclr_core_get_checksum_status(vpss_idx, &sc_status);
-		//TRACE_VPSS(DBG_DEBUG, "checksum en(%d)\n", sc_status.checksum_base.b.enable);
-		//TRACE_VPSS(DBG_DEBUG, "checksum axi_write_data(0x%x)\n", sc_status.axi_write_data);
-		//TRACE_VPSS(DBG_DEBUG, "checksum data_in(0x%x)\n", sc_status.checksum_base.b.data_in_from_img_in);
-		//TRACE_VPSS(DBG_DEBUG, "checksum data_out(0x%x)\n", sc_status.checksum_base.b.data_out);
+		sclr_core_get_checksum_status(dev->scaler, vpss_idx, &sc_status);
 
 		core->intr_status = 0;
 		core->checksum = sc_status.axi_write_data;
@@ -444,17 +435,29 @@ static void vpss_vd_clk_enable_all(void)
 }
 #endif
 
-static void vpss_dev_init(struct vpss_device *dev)
+void vpss_hw_late_init(struct scaler *s)
+{
+	u8 i;
+
+	for (i = 0; i < VPSS_MAX; ++i) {
+		if (!(hw_mask & BIT(i)))
+			continue;
+		sclr_ctrl_init(s, i, false);
+		TRACE_VPSS(DBG_INFO, "vpss-%d init done\n", i);
+	}
+}
+
+void vpss_dev_init(struct vpss_device *dev)
 {
 	u8 i;
 	struct vpss_core *core;
 
 	/* initialize locks */
 	spin_lock_init(&dev->lock);
+	sema_init(&dev->g_vpss_core_sem, VPSS_WORK_MAX);
+	g_vpss_dev = dev;
 
-#ifdef MEDIA_V3
-	/* probe-time temporary power for sclr_ctrl_init(); fully released below
-	 * — runtime gating is session-scoped (vpss_open/vpss_release). */
+#if defined(MEDIA_V3) && !defined(PLATFORM_PCIE)
 	vpss_vd_clk_acquire_all();
 #endif
 	for (i = 0; i < VPSS_MAX; ++i) {
@@ -473,8 +476,10 @@ static void vpss_dev_init(struct vpss_device *dev)
 
 		if (hw_mask & BIT(i)) {
 			atomic_set(&core->state, VIP_IDLE);
-			sclr_ctrl_init(i, false);
+#ifndef PLATFORM_PCIE
+			sclr_ctrl_init(dev->scaler, i, false);
 			TRACE_VPSS(DBG_INFO, "vpss-%d init done\n", i);
+#endif
 		} else {
 			atomic_set(&core->state, VIP_RUNNING);
 		}
@@ -484,22 +489,31 @@ static void vpss_dev_init(struct vpss_device *dev)
 		if (core->clk_vpss)
 			clk_disable(core->clk_vpss);
 	}
-#ifdef MEDIA_V3
+#if defined(MEDIA_V3) && !defined(PLATFORM_PCIE)
 	vpss_vd_clk_release_all();
 #endif
-
-	vpss_hal_init(dev);
+	if (vpss_hal_init(dev)) {
+		pr_err("vpss_hal_init failed\n");
+		return;
+	}
+#ifndef PLATFORM_PCIE
 	vpss_init();
 	register_timer_fun(vpss_timer_core_update, (void *)dev);
+#endif
 }
 
-static void vpss_dev_deinit(struct vpss_device *dev)
+void vpss_dev_deinit(struct vpss_device *dev)
 {
 	u8 i;
 	struct vpss_core *core;
 
+#ifndef PLATFORM_PCIE
 	vpss_deinit();
-	vpss_hal_deinit();
+#endif
+	if (dev->scaler)
+		sclr_deinit_sys_top_addr(dev->scaler);
+	vpss_hal_deinit(dev);
+	g_vpss_dev = NULL;
 
 #ifdef MEDIA_V3
 	/* unbalanced unload (session still open) — drop the session claim so
@@ -518,6 +532,8 @@ static void vpss_dev_deinit(struct vpss_device *dev)
 			clk_unprepare(core->clk_vpss);
 	}
 }
+
+#ifndef PLATFORM_PCIE
 #ifndef MEDIA_V3
 static void vpss_set_sys_config(void)
 {
@@ -527,7 +543,6 @@ static void vpss_set_sys_config(void)
 	vi_sys_set_offline(VI_SYS_AXI_BUS_VPSS3, true);
 	vi_sys_set_offline(VI_SYS_AXI_BUS_ISP_RAW, true);
 	vi_sys_set_offline(VI_SYS_AXI_BUS_ISP_YUV, true);
-	//VI_SYS_NORM_CLK_RATIO_CONFIG(VAL_VPSS0, 0x1f);
 
 	vo_sys_set_offline(VO_SYS_AXI_BUS_VPSS0, true);
 	vo_sys_set_offline(VO_SYS_AXI_BUS_VPSS1, true);
@@ -575,10 +590,10 @@ static int vpss_init_resources(struct platform_device *pdev)
 
 #ifdef MEDIA_V3
 	if ((hw_mask & 0x10000) == 0x10000)
-		sclr_sysc_cap_enable(0);
+		sclr_sysc_cap_enable(dev->scaler, 0);
 #endif
 
-	sclr_init_sys_top_addr();
+	sclr_init_sys_top_addr(dev->scaler);
 
 	/* Interrupt */
 	for (i = 0; i < ARRAY_SIZE(vpss_name); ++i) {
@@ -775,6 +790,10 @@ static int vpss_probe(struct platform_device *pdev)
 	}
 
 	dev_set_drvdata(&pdev->dev, dev);
+	dev->scaler = (struct scaler *)kzalloc(sizeof(struct scaler), GFP_ATOMIC);
+	if (!dev->scaler)
+		return -ENOMEM;
+	dev->scaler->bmdi = NULL;
 
 	// get hw-resources
 	rc = vpss_init_resources(pdev);
@@ -795,7 +814,7 @@ static int vpss_probe(struct platform_device *pdev)
 		goto err_proc;
 	}
 
-	rc = vpp_proc_init(dev);
+	rc = vpp_proc_init(NULL, dev);
 	if (rc) {
 		TRACE_VPSS(DBG_ERR, "Failed to init vpss proc\n");
 		goto err_proc;
@@ -836,7 +855,7 @@ static int vpss_probe(struct platform_device *pdev)
 
 err_irq:
 	vpss_proc_remove(dev);
-	vpp_proc_remove(dev);
+	vpp_proc_remove(NULL, dev);
 	vpss_bw_exit();
 err_proc:
 	misc_deregister(&dev->miscdev);
@@ -876,11 +895,12 @@ static int vpss_remove_ex(struct platform_device *pdev)
 		devm_free_irq(&pdev->dev, dev->vpss_cores[i].irq_num, &dev->vpss_cores[i]);
 
 	vpss_proc_remove(dev);
-	vpp_proc_remove(dev);
+	vpp_proc_remove(NULL, dev);
 	vpss_bw_exit();
+	kfree(dev->scaler);
+	dev->scaler = NULL;
 	misc_deregister(&dev->miscdev);
 	dev_set_drvdata(&pdev->dev, NULL);
-	sclr_deinit_sys_top_addr();
 
 	TRACE_VPSS(DBG_WARN, "vpss remove done\n");
 
@@ -952,7 +972,7 @@ static int vpss_resume(struct device *dev)
 			if (core->clk_vpss)
 				clk_enable(core->clk_vpss);
 
-			sclr_ctrl_init(i, true);
+			sclr_ctrl_init(vpss_dev->scaler, i, true);
 
 			if (core->clk_vpss)
 				clk_disable(core->clk_vpss);
@@ -1041,12 +1061,17 @@ static void __exit vpss_core_exit(void)
 	platform_device_unregister(&vpss_pdev);
 	#endif
 }
+#endif /* PLATFORM_SOC (i.e. !PLATFORM_PCIE) */
 
 unsigned long vpss_dmabuf_fd_to_paddr(int dmabuf_fd){
 	struct dma_buf *dma_buf = NULL;
 	struct dma_buf_attachment *dma_attach = NULL;
 	struct sg_table *sgt = NULL;
 	unsigned long paddr = 0;
+	if (IS_ERR_OR_NULL(device)) {
+		TRACE_VPSS(DBG_ERR, "pcie no support dmabuf fd\n");
+		return paddr;
+	}
 	dma_buf = dma_buf_get(dmabuf_fd);
 	if (IS_ERR(dma_buf)) {
 		TRACE_VPSS(DBG_ERR, "get dmabuf failed\n");
@@ -1082,5 +1107,7 @@ MODULE_LICENSE("GPL");
 #if LINUX_VERSION_CODE > KERNEL_VERSION(6, 0, 0)
 MODULE_IMPORT_NS(DMA_BUF);
 #endif
+#ifndef PLATFORM_PCIE
 module_init(vpss_core_init);
 module_exit(vpss_core_exit);
+#endif

@@ -38,7 +38,7 @@
 #define MAX_DPB_NUM 31
 #define USERDATA_SIZE 1024
 #define MAX_WIDTH_AXI 4608
-#define MAX_VDEC_HANDLE 64
+#define MAX_VDEC_HANDLE (VDEC_MAX_CHN_NUM * MAX_NUM_SOPHON_SOC)
 #define MAX_TIMEOUT 6000
 extern wait_queue_head_t *tVdecWaitQueue;
 
@@ -132,6 +132,7 @@ typedef struct decoder_handle{
     unsigned char async_getframe;
     struct completion semGetFrameCmd;
     int timeout_count;
+    int soc_idx;
 }DECODER_HANDLE;
 
 typedef struct _handle_pool{
@@ -141,7 +142,11 @@ typedef struct _handle_pool{
     struct mutex handle_mutex;
 }handle_pool;
 
-handle_pool vdec_handle_pool[MAX_NUM_VPU_CORE] = {0};
+/* One pool per decode core, allocated only for the cores of the chips that
+ * are actually present (vdec_init_handle_pool is called per chip). A static
+ * pool for every core of every possible card reserves about 120 MB that is
+ * almost never used. */
+static handle_pool *vdec_handle_pool[MAX_NUM_VPU_CORE] = {0};
 
 /* Per-worker thread arg (core + worker id) and handle. stop_thread stays per-core:
  * all workers on a core share one stop flag. */
@@ -151,10 +156,15 @@ static void *thread_handle[MAX_NUM_VPU_CORE][VDEC_MAX_WORKERS];
 static int stop_thread[MAX_NUM_VPU_CORE] = {0};
 static int thread_decode(void *param);
 
-int vdec_init_handle_pool(void)
+int vdec_init_handle_pool(int soc_idx)
 {
     int i, w;
+    int start_idx;
+    int end_idx;
     char thread_name[32] = {0};
+
+    if (soc_idx < 0 || soc_idx >= MAX_NUM_SOPHON_SOC)
+        return -1;
 
     /* Snapshot and clamp the knob to [1, VDEC_MAX_WORKERS]; all thread striding
      * uses vdec_nthread_active afterwards (sysfs changes need a module reload). */
@@ -167,8 +177,18 @@ int vdec_init_handle_pool(void)
 
     VLOG(INFO, "vdec: per-core decode workers = %d\n", vdec_nthread_active);
 
-    for (i=1; i<MAX_NUM_VPU_CORE; i++) {
-        mutex_init(&vdec_handle_pool[i].handle_mutex);
+    start_idx = soc_idx * MAX_NUM_VPU_CORE_CHIP + 1;
+    end_idx = (soc_idx + 1) * MAX_NUM_VPU_CORE_CHIP;
+
+    for (i=start_idx; i<end_idx; i++) {
+        if (!vdec_handle_pool[i]) {
+            vdec_handle_pool[i] = vzalloc(sizeof(handle_pool));
+            if (!vdec_handle_pool[i]) {
+                VLOG(ERR, "vdec: no memory for the handle pool of core %d\n", i);
+                return -ENOMEM;
+            }
+        }
+        mutex_init(&vdec_handle_pool[i]->handle_mutex);
 
         stop_thread[i] = 0;
         for (w=0; w<vdec_nthread_active; w++) {
@@ -197,6 +217,14 @@ int vdec_deinit_handle_pool(void)
         }
     }
 
+    /* the threads were the only users of the pools: release them now */
+    for (i=1; i<MAX_NUM_VPU_CORE; i++) {
+        if (vdec_handle_pool[i]) {
+            vfree(vdec_handle_pool[i]);
+            vdec_handle_pool[i] = NULL;
+        }
+    }
+
     return 0;
 }
 
@@ -204,11 +232,17 @@ static int vdec_insert_handle(DECODER_HANDLE *pst_handle)
 {
     if (pst_handle == NULL)
         return -1;
+    if (pst_handle->core_idx < 0 || pst_handle->core_idx >= MAX_NUM_VPU_CORE)
+        return -1;
+    if (pst_handle->channel_index < 0 || pst_handle->channel_index >= MAX_VDEC_HANDLE)
+        return -1;
+    if (!vdec_handle_pool[pst_handle->core_idx])
+        return -1;
 
-    mutex_lock(&vdec_handle_pool[pst_handle->core_idx].handle_mutex);
-    vdec_handle_pool[pst_handle->core_idx].handle[pst_handle->channel_index] = pst_handle;
-    vdec_handle_pool[pst_handle->core_idx].handle_count++;
-    mutex_unlock(&vdec_handle_pool[pst_handle->core_idx].handle_mutex);
+    mutex_lock(&vdec_handle_pool[pst_handle->core_idx]->handle_mutex);
+    vdec_handle_pool[pst_handle->core_idx]->handle[pst_handle->channel_index] = pst_handle;
+    vdec_handle_pool[pst_handle->core_idx]->handle_count++;
+    mutex_unlock(&vdec_handle_pool[pst_handle->core_idx]->handle_mutex);
     return 0;
 }
 
@@ -216,14 +250,20 @@ static int vdec_remove_handle(DECODER_HANDLE *pst_handle)
 {
     if (pst_handle == NULL)
         return -1;
+    if (pst_handle->core_idx < 0 || pst_handle->core_idx >= MAX_NUM_VPU_CORE)
+        return -1;
+    if (pst_handle->channel_index < 0 || pst_handle->channel_index >= MAX_VDEC_HANDLE)
+        return -1;
+    if (!vdec_handle_pool[pst_handle->core_idx])
+        return -1;
 
-    mutex_lock(&vdec_handle_pool[pst_handle->core_idx].handle_mutex);
-    if (vdec_handle_pool[pst_handle->core_idx].handle[pst_handle->channel_index]) {
-        vdec_handle_pool[pst_handle->core_idx].handle[pst_handle->channel_index] = NULL;
-        if (vdec_handle_pool[pst_handle->core_idx].handle_count > 0)
-            vdec_handle_pool[pst_handle->core_idx].handle_count--;
+    mutex_lock(&vdec_handle_pool[pst_handle->core_idx]->handle_mutex);
+    if (vdec_handle_pool[pst_handle->core_idx]->handle[pst_handle->channel_index]) {
+        vdec_handle_pool[pst_handle->core_idx]->handle[pst_handle->channel_index] = NULL;
+        if (vdec_handle_pool[pst_handle->core_idx]->handle_count > 0)
+            vdec_handle_pool[pst_handle->core_idx]->handle_count--;
     }
-    mutex_unlock(&vdec_handle_pool[pst_handle->core_idx].handle_mutex);
+    mutex_unlock(&vdec_handle_pool[pst_handle->core_idx]->handle_mutex);
     return 0;
 }
 
@@ -231,9 +271,12 @@ int vdec_get_handle_count(int core_idx)
 {
     int count;
 
-    mutex_lock(&vdec_handle_pool[core_idx].handle_mutex);
-    count = vdec_handle_pool[core_idx].handle_count;
-    mutex_unlock(&vdec_handle_pool[core_idx].handle_mutex);
+    if (core_idx < 0 || core_idx >= MAX_NUM_VPU_CORE || !vdec_handle_pool[core_idx])
+        return 0;
+
+    mutex_lock(&vdec_handle_pool[core_idx]->handle_mutex);
+    count = vdec_handle_pool[core_idx]->handle_count;
+    mutex_unlock(&vdec_handle_pool[core_idx]->handle_mutex);
 
     return count;
 }
@@ -242,21 +285,31 @@ static DECODER_HANDLE *vdec_acquire_handle(int core_idx, int chn_idx)
 {
     DECODER_HANDLE *h;
 
-    mutex_lock(&vdec_handle_pool[core_idx].handle_mutex);
-    h = vdec_handle_pool[core_idx].handle[chn_idx];
+    if (core_idx < 0 || core_idx >= MAX_NUM_VPU_CORE)
+        return NULL;
+    if (chn_idx < 0 || chn_idx >= MAX_VDEC_HANDLE)
+        return NULL;
+    if (!vdec_handle_pool[core_idx])
+        return NULL;
+
+    mutex_lock(&vdec_handle_pool[core_idx]->handle_mutex);
+    h = vdec_handle_pool[core_idx]->handle[chn_idx];
     if (h)
-        vdec_handle_pool[core_idx].inuse[chn_idx]++;
-    mutex_unlock(&vdec_handle_pool[core_idx].handle_mutex);
+        vdec_handle_pool[core_idx]->inuse[chn_idx]++;
+    mutex_unlock(&vdec_handle_pool[core_idx]->handle_mutex);
 
     return h;
 }
 
 static void vdec_put_handle(int core_idx, int chn_idx)
 {
-    mutex_lock(&vdec_handle_pool[core_idx].handle_mutex);
-    if (vdec_handle_pool[core_idx].inuse[chn_idx] > 0)
-        vdec_handle_pool[core_idx].inuse[chn_idx]--;
-    mutex_unlock(&vdec_handle_pool[core_idx].handle_mutex);
+    if (core_idx < 0 || core_idx >= MAX_NUM_VPU_CORE || !vdec_handle_pool[core_idx])
+        return;
+
+    mutex_lock(&vdec_handle_pool[core_idx]->handle_mutex);
+    if (vdec_handle_pool[core_idx]->inuse[chn_idx] > 0)
+        vdec_handle_pool[core_idx]->inuse[chn_idx]--;
+    mutex_unlock(&vdec_handle_pool[core_idx]->handle_mutex);
 }
 
 static void vdec_wait_handle_idle(int core_idx, int chn_idx)
@@ -265,13 +318,16 @@ static void vdec_wait_handle_idle(int core_idx, int chn_idx)
     int warned = 0;
     int busy;
 
+    if (core_idx < 0 || core_idx >= MAX_NUM_VPU_CORE || !vdec_handle_pool[core_idx])
+        return;
+
     /* Must not free the handle while a worker still holds it (inuse>0), or we
      * reintroduce the use-after-free. Never return early: warn once for
      * diagnosis if a worker looks stuck, but keep waiting until it is idle. */
     do {
-        mutex_lock(&vdec_handle_pool[core_idx].handle_mutex);
-        busy = vdec_handle_pool[core_idx].inuse[chn_idx];
-        mutex_unlock(&vdec_handle_pool[core_idx].handle_mutex);
+        mutex_lock(&vdec_handle_pool[core_idx]->handle_mutex);
+        busy = vdec_handle_pool[core_idx]->inuse[chn_idx];
+        mutex_unlock(&vdec_handle_pool[core_idx]->handle_mutex);
         if (!busy)
             break;
         if (!warned && time_after(jiffies, deadline)) {
@@ -398,15 +454,15 @@ static int alloc_framebuffer(void *pHandle)
     for(i=0; i<pst_handle->numOfDecFbc; i++) {
         if(pst_handle->frameBufFlag == 0) {
             if (pst_handle->vb_info.vb_mode == VB_SOURCE_USER) {
-                blk = vb_get_block_with_id(pst_handle->vb_info.frame_buffer_vb_pool, frameBufferSize, ID_VDEC);
+                blk = platform_vb_get_block_with_id(pst_handle->soc_idx, pst_handle->vb_info.frame_buffer_vb_pool, frameBufferSize, ID_VDEC);
                 if (blk == VB_INVALID_HANDLE)
-                    blk = vb_get_block_with_id(VB_STATIC_POOLID, frameBufferSize, ID_VDEC);
+                    blk = platform_vb_get_block_with_id(pst_handle->soc_idx, VB_STATIC_POOLID, frameBufferSize, ID_VDEC);
             } else {
-                blk = vb_get_block_with_id(VB_STATIC_POOLID, frameBufferSize, ID_VDEC);
+                blk = platform_vb_get_block_with_id(pst_handle->soc_idx, VB_STATIC_POOLID, frameBufferSize, ID_VDEC);
             }
         }
         else {
-            blk = vb_create_block(pst_handle->pst_frame_buffer[i].bufY, NULL, VB_EXTERNAL_POOLID, 1);
+            blk = platform_vb_create_block(pst_handle->soc_idx, pst_handle->pst_frame_buffer[i].bufY, NULL, VB_EXTERNAL_POOLID, 1);
         }
 
         if (blk == VB_INVALID_HANDLE)
@@ -463,16 +519,16 @@ static int alloc_framebuffer(void *pHandle)
         for(i=pst_handle->numOfDecFbc; i<pst_handle->numOfDecFbc+pst_handle->numOfDecwtl; i++) {
             if(pst_handle->frameBufFlag == 0) {
                 if (pst_handle->vb_info.vb_mode == VB_SOURCE_USER) {
-                    blk = vb_get_block_with_id(pst_handle->vb_info.frame_buffer_vb_pool, frameBufferSize, ID_VDEC);
+                    blk = platform_vb_get_block_with_id(pst_handle->soc_idx, pst_handle->vb_info.frame_buffer_vb_pool, frameBufferSize, ID_VDEC);
                     if (blk == VB_INVALID_HANDLE) {
-                        blk = vb_get_block_with_id(VB_STATIC_POOLID, frameBufferSize, ID_VDEC);
+                        blk = platform_vb_get_block_with_id(pst_handle->soc_idx, VB_STATIC_POOLID, frameBufferSize, ID_VDEC);
                     }
                 } else {
-                    blk = vb_get_block_with_id(VB_STATIC_POOLID, frameBufferSize, ID_VDEC);
+                    blk = platform_vb_get_block_with_id(pst_handle->soc_idx, VB_STATIC_POOLID, frameBufferSize, ID_VDEC);
                 }
             }
             else {
-                blk = vb_create_block(pst_handle->pst_frame_buffer[i].bufY, NULL, VB_EXTERNAL_POOLID, 1);
+                blk = platform_vb_create_block(pst_handle->soc_idx, pst_handle->pst_frame_buffer[i].bufY, NULL, VB_EXTERNAL_POOLID, 1);
             }
 
             if (blk == VB_INVALID_HANDLE)
@@ -536,7 +592,6 @@ static int free_framebuffer(void *pHandle)
     struct vb_s *vb;
     int user_cnt;
     long mod_id;
-    vpu_buffer_t vdb;
 
     VPU_DecGiveCommand(pst_handle->handle, DEC_FREE_FRAME_BUFFER, NULL);
     VPU_DecGiveCommand(pst_handle->handle, DEC_RESET_FRAMEBUF_INFO, NULL);
@@ -548,11 +603,15 @@ static int free_framebuffer(void *pHandle)
         blk = pst_handle->pst_frame_blk[i];
         vb = (struct vb_s *)blk;
 #ifdef MEDIA_V3
-        vdb.phys_addr = pst_handle->pst_frame_buffer[i].bufY;
+        {
+            vpu_buffer_t vdb;
+
+            vdb.phys_addr = pst_handle->pst_frame_buffer[i].bufY;
         vdb.size = pst_handle->pst_frame_buffer[i].size;
         vdb.mmu_entry_index = pst_handle->pst_frame_buffer[i].mmu_entry_index;
         vdb.mmu_entry_num = pst_handle->pst_frame_buffer[i].mmu_entry_num;
         mmu_free_virt_addr(pst_handle->core_idx, &vdb);
+        }
 #endif
         memset(&pst_handle->pst_frame_buffer[i], 0, sizeof(FrameBuffer));
         pst_handle->pst_frame_blk[i] = 0;
@@ -803,7 +862,6 @@ static int get_outputinfo(DECODER_HANDLE *pst_handle, int timeout)
 {
     int ret;
     SecAxiUse  sec_axi_info = {0};
-    int cycle_per_tick = 256;
     unsigned int height_from_user, width_from_user;
 
     ret = VPU_WaitInterruptEx(pst_handle->handle, timeout);
@@ -1081,7 +1139,19 @@ int vdec_open(InitDecConfig *pInitDecCfg, void **pHandle)
     CodecInst*          pCodecInst;
     DecInfo*            pDecInfo;
 
-    core_idx = VPU_DecRequestCore();
+    /* socIdx selects the chip and comes from user space: refuse an
+     * out-of-range one before any core array is indexed. */
+    if (pInitDecCfg->socIdx < 0 || pInitDecCfg->socIdx >= platform_get_soc_cnt()) {
+        VLOG(ERR, "invalid socIdx %d, only %d device(s) present\n",
+             pInitDecCfg->socIdx, platform_get_soc_cnt());
+        return RETCODE_INVALID_PARAM;
+    }
+
+    core_idx = VPU_DecRequestCore(pInitDecCfg->socIdx);
+    if (core_idx < 0) {
+        VLOG(ERR, "no decode core on socIdx %d\n", pInitDecCfg->socIdx);
+        return RETCODE_INVALID_PARAM;
+    }
 
     pus_bitCode = (Uint16*)bit_code;
     fw_size = sizeof(bit_code) / sizeof(bit_code[0]);
@@ -1159,6 +1229,7 @@ reinit:
     pst_handle->free_src_buffer = Queue_Create_With_Lock(pst_handle->cmd_queue_depth, sizeof(PhysicalAddress));
     pst_handle->map_type = COMPRESSED_FRAME_MAP;
     pst_handle->core_idx = core_idx;
+    pst_handle->soc_idx = pInitDecCfg->socIdx;
     pst_handle->frame_buffer_count = pInitDecCfg->frameBufferCount;
     pst_handle->async_getframe = pInitDecCfg->async_getframe;
     pst_handle->open_param->coreIdx = core_idx;

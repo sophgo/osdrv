@@ -1,11 +1,7 @@
-#include <linux/module.h>
-#include <linux/kernel.h>
-#include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/io.h>
 #include <linux/workqueue.h>
 #include <linux/spinlock.h>
-#include <linux/version.h>
 
 #include "scaler.h"
 #include "scaler_reg.h"
@@ -27,7 +23,6 @@
 
 #define VPSSBW_REG_CTRL     0x08
 #define VPSSBW_BWC_EN       (1U << 31)
-#define VPSSBW_PROC_NAME    "vpssbw"
 
 static const u32 vpssbw_offs[VPSSBW_CNT_PER_SYS] = {
     0xC4, 0xCC, 0xD0, 0xD4, 0xD8, 0xDC
@@ -85,7 +80,8 @@ static void vpssbw_work_fn(struct work_struct *work)
     schedule_delayed_work(&vpssbw_work, msecs_to_jiffies(VPSSBW_WINDOW_MS));
 }
 
-static int vpssbw_proc_show(struct seq_file *m, void *v)
+/* Called from the vppinfo proc show (vpss_proc.c) to append the BW section. */
+void vpss_bw_dump(struct seq_file *m)
 {
     struct vpssbw_sys snap[VPSSBW_SYS_NUM];
     u64 tot_r = 0, tot_w = 0, tot_r_cur = 0, tot_w_cur = 0;
@@ -108,40 +104,31 @@ static int vpssbw_proc_show(struct seq_file *m, void *v)
     seq_printf(m, "[vpss_total] r avg=%u cur=%llu | w avg=%u cur=%llu\n",
                vpssbw_dmbps(tot_r, snap[0].total_ms), tot_r_cur,
                vpssbw_dmbps(tot_w, snap[0].total_ms), tot_w_cur);
+    seq_puts(m, "             ");
+    for (j = 0; j < VPSSBW_CNT_PER_SYS; j++)
+        seq_printf(m, "%8s", vpssbw_names[j]);
+    seq_putc(m, '\n');
     for (i = 0; i < VPSSBW_SYS_NUM; i++) {
-        seq_printf(m, "[vdsys%d]", i);
+        seq_printf(m, "[vdsys%d] avg ", i);
         for (j = 0; j < VPSSBW_CNT_PER_SYS; j++)
-            seq_printf(m, " %s avg=%u cur=%u", vpssbw_names[j],
-                       vpssbw_dmbps(snap[i].total_bytes[j], snap[i].total_ms),
-                       snap[i].cur_dmbps[j]);
+            seq_printf(m, "%8u",
+                       vpssbw_dmbps(snap[i].total_bytes[j], snap[i].total_ms));
+        seq_putc(m, '\n');
+        seq_puts(m, "         cur ");
+        for (j = 0; j < VPSSBW_CNT_PER_SYS; j++)
+            seq_printf(m, "%8u", snap[i].cur_dmbps[j]);
         seq_putc(m, '\n');
     }
-    return 0;
 }
-
-static int vpssbw_proc_open(struct inode *inode, struct file *file)
-{
-    return single_open(file, vpssbw_proc_show, NULL);
-}
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0))
-static const struct proc_ops vpssbw_proc_fops = {
-    .proc_open = vpssbw_proc_open,
-    .proc_read = seq_read,
-    .proc_lseek = seq_lseek,
-    .proc_release = single_release,
-};
-#else
-static const struct file_operations vpssbw_proc_fops = {
-    .open = vpssbw_proc_open,
-    .read = seq_read,
-    .llseek = seq_lseek,
-    .release = single_release,
-};
-#endif
 
 int vpss_bw_init(void)
 {
+#ifdef PLATFORM_PCIE
+    /* PCIE: DDR-BW counters are a SoC-only observation aid; the vdsys
+     * regs are reachable through BAR1 but ioremap on host is not. Skip
+     * instead of routing — bmcv/media function does not depend on it. */
+    return 0;
+#else
     void __iomem *regs;
     int i, j;
     u32 ctrl;
@@ -165,12 +152,6 @@ int vpss_bw_init(void)
     INIT_DEFERRABLE_WORK(&vpssbw_work, vpssbw_work_fn);
     schedule_delayed_work(&vpssbw_work, msecs_to_jiffies(VPSSBW_WINDOW_MS));
 
-    if (proc_create(VPSSBW_PROC_NAME, 0644, NULL,
-                    &vpssbw_proc_fops) == NULL) {
-        pr_err("vpssbw proc create failed\n");
-        cancel_delayed_work_sync(&vpssbw_work);
-        goto err_map;
-    }
     vpssbw_inited = true;
     return 0;
 
@@ -181,6 +162,7 @@ err_map:
             vpssbw_sys_tab[i].regs = NULL;
         }
     return -ENOMEM;
+#endif /* PLATFORM_PCIE */
 }
 
 void vpss_bw_exit(void)
@@ -190,7 +172,6 @@ void vpss_bw_exit(void)
     if (!vpssbw_inited)
         return;
     cancel_delayed_work_sync(&vpssbw_work);
-    remove_proc_entry(VPSSBW_PROC_NAME, NULL);
     for (i = 0; i < VPSSBW_SYS_NUM; i++)
         if (vpssbw_sys_tab[i].regs) {
             iounmap(vpssbw_sys_tab[i].regs);

@@ -29,7 +29,6 @@
 #define REG_CMDQ_JOB_CTL    0x1C
 #define REG_CMDQ_STATUS     0x20
 #define REG_CMDQ_APB_PARA   0x24
-// #define REG_CMDQ_SOFT_RST   0x28
 #define REG_CMDQ_DEBUG      0x28
 #define REG_CMDQ_DUMMY      0x3c
 

@@ -33,18 +33,11 @@
 #include "jpuconfig.h"
 #include "jputypes.h"
 #include "jpu.h"
+#include "mm.h"
 
 #define MAX_JPU_BUFFER_POOL 512
 #define JpuWriteInstReg(CORE, INST_IDX, ADDR, DATA)         jdi_write_register(CORE, ((unsigned long)(INST_IDX * NPT_REG_SIZE) + ADDR), DATA)
 #define JpuReadInstReg(CORE, INST_IDX, ADDR )		        jdi_read_register(CORE, ((unsigned long)INST_IDX*NPT_REG_SIZE)+ADDR ) // system register write 	with instance index
-
-#ifdef MEDIA_V3
-#define JpuWriteBbcExtReg(CORE, INST_IDX, ADDR, DATA)       jdi_write_bbc_register_ext(CORE, INST_IDX, ADDR, DATA)
-#define JpuReadBbcExtReg(CORE, INST_IDX, ADDR )	            jdi_read_bbc_register_ext(CORE, INST_IDX, ADDR) // system bbc register write 40bit reg with instance index
-#else
-#define JpuWriteBbcExtReg(CORE, INST_IDX, ADDR, DATA)       JpuWriteInstReg(CORE, INST_IDX, ADDR, DATA)
-#define JpuReadBbcExtReg(CORE, INST_IDX, ADDR )	            JpuReadInstReg(CORE, INST_IDX, ADDR)
-#endif
 
 #ifdef MEDIA_V3
 #define JpuWriteBbcExtReg(CORE, INST_IDX, ADDR, DATA)       jdi_write_bbc_register_ext(CORE, INST_IDX, ADDR, DATA)
@@ -75,6 +68,7 @@ typedef struct jpu_buffer_t {
     unsigned long base;
     unsigned long virt_addr;
     unsigned int  is_cached;
+    int soc_idx;
 } jpu_buffer_t;
 
 typedef struct jpu_instance_pool_t {
@@ -82,6 +76,7 @@ typedef struct jpu_instance_pool_t {
     Int32           jpu_instance_num;
     BOOL            instance_pool_inited;
     void*           instPendingInst[MAX_JPEG_NUM_INSTANCE];
+    jpeg_mm_t       vmem;
 } jpu_instance_pool_t;
 
 typedef enum {
@@ -135,13 +130,16 @@ uint64_t jdi_read_bbc_register_ext(int core_idx, int inst_idx, uint32_t addr);
 
 size_t jdi_write_memory(unsigned long addr, unsigned char *data, size_t len, int endian);
 size_t jdi_read_memory(unsigned long addr, unsigned char *data, size_t len, int endian);
+size_t jdi_write_memory_soc(int soc_idx, unsigned long addr, unsigned char *data, size_t len, int endian);
+size_t jdi_read_memory_soc(int soc_idx, unsigned long addr, unsigned char *data, size_t len, int endian);
+void jdi_set_current_soc_idx(int soc_idx);
 
 int jdi_lock(void);
 void jdi_unlock(void);
 void jdi_log(int core_idx, int cmd, int step, int inst);
 void jdi_delay_us(unsigned int us);
 void jdi_release_core(int coreidx);
-int jdi_request_core(int timeout);
+int jdi_request_core(int soc_idx, int timeout);
 void jpu_update_stat_cycles(int coreIdx, int hwCycles);
 
 #define ACLK_MAX                    300

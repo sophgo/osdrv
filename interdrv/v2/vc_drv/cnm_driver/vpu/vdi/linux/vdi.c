@@ -130,6 +130,7 @@ int vdi_probe(unsigned long core_idx)
 void vdi_write_mmu_entry(unsigned long core_idx, unsigned int addr, unsigned int data)
 {
     vdi_info_t *vdi;
+    int soc_idx = core_idx / MAX_NUM_VPU_CORE_CHIP;
 
     if (core_idx >= MAX_NUM_VPU_CORE)
         return;
@@ -139,13 +140,14 @@ void vdi_write_mmu_entry(unsigned long core_idx, unsigned int addr, unsigned int
     if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00)
         return;
 
-    platform_write_register(addr + vdi->vdb_mmu_entry.phys_addr, (unsigned int *)(addr + vdi->vdb_mmu_entry.virt_addr), data);
+    platform_write_register(soc_idx, addr + vdi->vdb_mmu_entry.phys_addr, (unsigned int *)(addr + vdi->vdb_mmu_entry.virt_addr), data);
 }
 
 unsigned int vdi_read_mmu_entry(unsigned long core_idx, unsigned int addr)
 {
     vdi_info_t *vdi;
     unsigned int val;
+    int soc_idx = core_idx / MAX_NUM_VPU_CORE_CHIP;
 
     if (core_idx >= MAX_NUM_VPU_CORE)
         return (unsigned int)-1;
@@ -155,7 +157,7 @@ unsigned int vdi_read_mmu_entry(unsigned long core_idx, unsigned int addr)
     if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00)
         return (unsigned int)-1;
 
-    val = platform_read_register(addr + vdi->vdb_mmu_entry.phys_addr, (unsigned int *)(addr + vdi->vdb_mmu_entry.virt_addr));
+    val = platform_read_register(soc_idx, addr + vdi->vdb_mmu_entry.phys_addr, (unsigned int *)(addr + vdi->vdb_mmu_entry.virt_addr));
     return val;
 }
 
@@ -469,7 +471,6 @@ int vdi_release(unsigned long core_idx)
     int i;
     vpudrv_buffer_t vdb;
     vdi_info_t *vdi;
-    unsigned int val;
 
     if (core_idx >= MAX_NUM_VPU_CORE)
         return 0;
@@ -489,6 +490,8 @@ int vdi_release(unsigned long core_idx)
 #ifdef MEDIA_V3
     if(vpu_show_bw) {
         /* Disable BWC */
+        unsigned int val;
+
         val = vdi_read_top_register(core_idx, TOP_SET);
         val &= ~(1UL << 31);
         vdi_write_top_register(core_idx, TOP_SET, val);
@@ -552,7 +555,9 @@ int vdi_allocate_common_memory(unsigned long core_idx)
 {
     vdi_info_t *vdi = s_vdi_info[core_idx];
     vpudrv_buffer_t vdb;
+#ifdef MEDIA_V3
     vpu_buffer_t vb;
+#endif
     int i;
 
     if (core_idx >= MAX_NUM_VPU_CORE)
@@ -794,37 +799,40 @@ static void vmem_unlock(unsigned long core_idx)
 void vdi_write_register(unsigned long core_idx, unsigned int addr, unsigned int data)
 {
     vdi_info_t *vdi;
+    int soc_idx = core_idx / MAX_NUM_VPU_CORE_CHIP;
 
     if (core_idx >= MAX_NUM_VPU_CORE)
         return;
 
     vdi = s_vdi_info[core_idx];
 
-    if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00 || vdi->vdb_register.virt_addr == 0)
+    if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00 || (vdi->vdb_register.virt_addr == 0 && vdi->vdb_register.phys_addr == 0))
         return;
 
-    platform_write_register(addr + vdi->vdb_register.phys_addr, (unsigned int *)(addr + vdi->vdb_register.virt_addr), data);
+    platform_write_register(soc_idx, addr + vdi->vdb_register.phys_addr, (unsigned int *)(addr + vdi->vdb_register.virt_addr), data);
 }
 
 unsigned int vdi_read_register(unsigned long core_idx, unsigned int addr)
 {
     vdi_info_t *vdi;
+    int soc_idx = core_idx / MAX_NUM_VPU_CORE_CHIP;
 
     if (core_idx >= MAX_NUM_VPU_CORE)
         return (unsigned int)-1;
 
     vdi = s_vdi_info[core_idx];
 
-    if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00 || vdi->vdb_register.virt_addr == 0)
+    if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00 || (vdi->vdb_register.virt_addr == 0 && vdi->vdb_register.phys_addr == 0))
         return (unsigned int)-1;
 
-    return platform_read_register(addr + vdi->vdb_register.phys_addr, (unsigned int *)(addr + vdi->vdb_register.virt_addr));
+    return platform_read_register(soc_idx, addr + vdi->vdb_register.phys_addr, (unsigned int *)(addr + vdi->vdb_register.virt_addr));
 }
 
 #if defined(MEDIA_V3)
 void vdi_write_top_register(unsigned long core_idx, unsigned int addr, unsigned int data)
 {
     vdi_info_t *vdi;
+    int soc_idx = core_idx / MAX_NUM_VPU_CORE_CHIP;
 
     if (core_idx >= MAX_NUM_VPU_CORE)
         return;
@@ -834,12 +842,13 @@ void vdi_write_top_register(unsigned long core_idx, unsigned int addr, unsigned 
     if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00)
         return;
 
-    platform_write_register(addr + vdi->vdb_top_register.phys_addr, (unsigned int *)(addr + vdi->vdb_top_register.virt_addr), data);
+    platform_write_register(soc_idx, addr + vdi->vdb_top_register.phys_addr, (unsigned int *)(addr + vdi->vdb_top_register.virt_addr), data);
 }
 
 unsigned int vdi_read_top_register(unsigned long core_idx, unsigned int addr)
 {
     vdi_info_t *vdi;
+    int soc_idx = core_idx / MAX_NUM_VPU_CORE_CHIP;
 
     if (core_idx >= MAX_NUM_VPU_CORE)
         return (unsigned int)-1;
@@ -849,7 +858,7 @@ unsigned int vdi_read_top_register(unsigned long core_idx, unsigned int addr)
     if(!vdi || vdi->vpu_fd == (VPU_FD)-1 || vdi->vpu_fd == (VPU_FD)0x00)
         return (unsigned int)-1;
 
-    return platform_read_register(addr + vdi->vdb_top_register.phys_addr, (unsigned int *)(addr + vdi->vdb_top_register.virt_addr));
+    return platform_read_register(soc_idx, addr + vdi->vdb_top_register.phys_addr, (unsigned int *)(addr + vdi->vdb_top_register.virt_addr));
 }
 #endif
 
@@ -895,6 +904,28 @@ void vdi_fio_write_register(unsigned long core_idx, unsigned int addr, unsigned 
     }
 }
 
+
+#ifdef MEDIA_V3
+/* MEDIA_V3 MMU: the driver hands out MMU-virtual addresses (VPU 32-bit space,
+ * e.g. 0x300000) while the real 36-bit physical (e.g. 0x7_00d00000) is kept in
+ * pool[slot].phys_addr_36bit.  CDMA is a physical-DMA engine and must never
+ * see the virtual address, so translate before every s2d/d2s transfer.  When
+ * MMU is disabled phys_addr_36bit == phys_addr and the address passes through
+ * unchanged. */
+#endif
+/* A2 (BM1688, !MEDIA_V3) PCIE: no MMU, phys_addr is already the device
+ * physical, so the translation degenerates to a pass-through. */
+static unsigned long long vdi_virt_to_bus(vdi_info_t *vdi, vpudrv_buffer_t *vdb,
+                                          int slot, PhysicalAddress addr)
+{
+#ifdef MEDIA_V3
+    if (vdi->vpu_buffer_pool[slot].phys_addr_36bit &&
+        vdb->phys_addr != vdi->vpu_buffer_pool[slot].phys_addr_36bit)
+        return (unsigned long long)vdi->vpu_buffer_pool[slot].phys_addr_36bit +
+               (unsigned long long)(addr - (PhysicalAddress)vdb->phys_addr);
+#endif
+    return (unsigned long long)addr;
+}
 
 int vdi_clear_memory(unsigned long core_idx, PhysicalAddress addr, int len, int endian)
 {
@@ -985,7 +1016,8 @@ int vdi_clear_memory(unsigned long core_idx, PhysicalAddress addr, int len, int 
     offset = addr - (unsigned long)vdb.phys_addr;
     osal_memcpy((void *)((unsigned long)vdb.virt_addr+offset), zero, len);
 #else
-    pcie_memcpy_s2d(addr, zero, len);
+    pcie_memcpy_s2d(core_idx/MAX_NUM_VPU_CORE_CHIP,
+        vdi_virt_to_bus(vdi, &vdb, i, addr), zero, len);
 #endif
 #ifdef MEDIA_V3
     /* Read the real 36-bit physical HERE, while the lock still protects
@@ -1102,7 +1134,8 @@ int vdi_set_memory(unsigned long core_idx, PhysicalAddress addr, int len, int en
     offset = addr - (unsigned long)vdb.phys_addr;
     osal_memcpy((void *)((unsigned long)vdb.virt_addr+offset), zero, len);
 #else
-	pcie_memcpy_s2d(addr, zero, len);
+	pcie_memcpy_s2d(core_idx/MAX_NUM_VPU_CORE_CHIP,
+		vdi_virt_to_bus(vdi, &vdb, i, addr), zero, len);
 #endif
 #ifdef MEDIA_V3
     /* read 36-bit phys while slot i is still lock-protected (see
@@ -1207,7 +1240,8 @@ int vdi_write_memory(unsigned long core_idx, PhysicalAddress addr, unsigned char
     offset = addr - (unsigned long)vdb.phys_addr;
     osal_memcpy((void *)((unsigned long)vdb.virt_addr+offset), data, len);
 #else
-    pcie_memcpy_s2d(addr, data, len);
+    pcie_memcpy_s2d(core_idx/MAX_NUM_VPU_CORE_CHIP,
+        vdi_virt_to_bus(vdi, &vdb, i, addr), data, len);
 #endif
 #ifdef MEDIA_V3
     /* read 36-bit phys while slot i is still lock-protected (see
@@ -1326,7 +1360,8 @@ int vdi_read_memory(unsigned long core_idx, PhysicalAddress addr, unsigned char 
     offset = addr - (unsigned long)vdb.phys_addr;
     osal_memcpy(data, (const void *)((unsigned long)vdb.virt_addr+offset), len);
 #else
-    pcie_memcpy_d2s(data, addr, len);
+    pcie_memcpy_d2s(core_idx/MAX_NUM_VPU_CORE_CHIP, data,
+        vdi_virt_to_bus(vdi, &vdb, i, addr), len);
 #endif
     /* unlock on BOTH paths (see vdi_clear_memory) */
     vmem_unlock(core_idx);

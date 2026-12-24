@@ -5,9 +5,16 @@
 #include <linux/vmalloc.h>
 #include <linux/platform_device.h>
 #include <linux/mod_devicetable.h>
+#include <linux/bitmap.h>
 #include "vc_drv.h"
 #include <linux/atomic.h>
 #include "h265_interface.h"
+#include "venc.h"
+#include "vdec.h"
+#include "common/platform.h"
+
+#define VC_DRV_MAX_VENC_CHN_TOTAL (VENC_MAX_CHN_NUM * MAX_NUM_SOPHON_SOC)
+#define VC_DRV_MAX_VDEC_CHN_TOTAL (VDEC_MAX_CHN_NUM * MAX_NUM_SOPHON_SOC)
 
 static const struct of_device_id cvi_vc_drv_match_table[] = {
     { .compatible = "cvitek,cvi_vc_drv" },
@@ -40,10 +47,21 @@ static struct semaphore *vdecSemArry = NULL;
 wait_queue_head_t *tVencWaitQueue = NULL;
 wait_queue_head_t *tVdecWaitQueue = NULL;
 
-static uint32_t vencChnBitMap = 0;
-static uint64_t vdecChnBitMap = 0;
+static DECLARE_BITMAP(vencChnBitMap, VC_DRV_MAX_VENC_CHN_TOTAL);
+static DECLARE_BITMAP(vdecChnBitMap, VC_DRV_MAX_VDEC_CHN_TOTAL);
 static uint32_t jpegChnStart = 64;
 struct vc_drv_device *pVcDrvDevice;
+
+static int vc_drv_get_soc_cnt(void)
+{
+    int soc_cnt = platform_get_soc_cnt();
+
+    if (soc_cnt < 1)
+        return 1;
+    if (soc_cnt > MAX_NUM_SOPHON_SOC)
+        return MAX_NUM_SOPHON_SOC;
+    return soc_cnt;
+}
 
 struct clk_ctrl_info {
     int core_idx;
@@ -109,6 +127,7 @@ static long _vc_drv_venc_ioctl(struct file *filp, u_int cmd, u_long arg)
     struct drv_vc_chn_info *pstChnInfo = (struct drv_vc_chn_info *)filp->private_data;
     int minor;
     int isJpeg = 0, i = 0;
+    int soc_cnt = vc_drv_get_soc_cnt();
 
     if(pstChnInfo)
         minor = pstChnInfo->channel_index;
@@ -119,7 +138,7 @@ static long _vc_drv_venc_ioctl(struct file *filp, u_int cmd, u_long arg)
             return s32Ret;
         }
 
-        if (minor < 0 || minor > VENC_MAX_CHN_NUM) {
+        if (minor < 0 || minor >= VENC_MAX_CHN_NUM * soc_cnt) {
             pr_err("invalid channel index %d.\n", minor);
             return -1;
         }
@@ -139,7 +158,7 @@ static long _vc_drv_venc_ioctl(struct file *filp, u_int cmd, u_long arg)
         }
         spin_lock_irqsave(&vc_spinlock, flags);
         if (isJpeg) {
-            for (i = jpegChnStart; i < JPEG_MAX_CHN_NUM; i++) {
+            for (i = jpegChnStart * soc_cnt; i < JPEG_MAX_CHN_NUM * soc_cnt; i++) {
                 if (jpegEncChnBitMap[i] == 0){
                     jpegEncChnBitMap[i] = 1;
                     venc_chn_info[i].is_jpeg = true;
@@ -151,9 +170,8 @@ static long _vc_drv_venc_ioctl(struct file *filp, u_int cmd, u_long arg)
             pr_err("get chn fd failed, not enough jpeg enc chn\n");
             return -1;
         } else {
-            for (i = 0; i < VC_MAX_CHN_NUM; i++){
-                if (!(vencChnBitMap & (1 << i))) {
-                    vencChnBitMap |= (1 << i);
+            for (i = 0; i < VC_MAX_CHN_NUM * soc_cnt; i++) {
+                if (!test_and_set_bit(i, vencChnBitMap)) {
                     venc_chn_info[i].is_jpeg = false;
                     spin_unlock_irqrestore(&vc_spinlock, flags);
                     return i;
@@ -166,7 +184,7 @@ static long _vc_drv_venc_ioctl(struct file *filp, u_int cmd, u_long arg)
     }
 
     if (cmd != DRV_VC_VENC_ALLOC_PHYSICAL_MEMORY && cmd != DRV_VC_VENC_FREE_PHYSICAL_MEMORY) {
-        if ((minor < 0 || minor > VENC_MAX_CHN_NUM)) {
+        if (minor < 0 || minor >= VENC_MAX_CHN_NUM * soc_cnt) {
             pr_err("invalid enc channel index %d.\n", minor);
             return -1;
         }
@@ -191,6 +209,21 @@ static long _vc_drv_venc_ioctl(struct file *filp, u_int cmd, u_long arg)
             break;
         }
 
+        /* The chip index comes from user space and is used as an array index
+         * all the way down; refuse one for a chip that is not present before
+         * anything is allocated or programmed. */
+        if (stChnAttr.stVencAttr.u8SocIdx >= (unsigned int)vc_drv_get_soc_cnt()) {
+            pr_err("invalid soc index %u, only %d device(s) present\n",
+                   stChnAttr.stVencAttr.u8SocIdx, vc_drv_get_soc_cnt());
+            s32Ret = -1;
+            break;
+        }
+
+        /* the channel number was checked against VENC_MAX_CHN_NUM * soc_cnt: the tables below
+         * must be able to hold it */
+        s32Ret = venc_chn_arrays_grow(soc_cnt);
+        if (s32Ret != 0)
+            break;
         s32Ret = drv_venc_create_chn(minor, &stChnAttr);
         if (s32Ret != 0) {
             pr_err("drv_venc_create_chn with %d\n", s32Ret);
@@ -1249,7 +1282,21 @@ static long _vc_drv_venc_ioctl(struct file *filp, u_int cmd, u_long arg)
 
     case DRV_VC_VENC_GET_EXT_ADDR: {
         extern int vdi_get_ddr_map(unsigned long core_idx);
-        int ext_addr = vdi_get_ddr_map(0);
+        int ext_addr;
+        int soc_idx;
+
+        if (copy_from_user(&soc_idx, (int *)arg, sizeof(int)) != 0) {
+            break;
+        }
+
+        if (soc_idx < 0 || soc_idx >= soc_cnt) {
+            pr_err("invalid soc index %d, only %d device(s) present\n",
+                   soc_idx, soc_cnt);
+            s32Ret = -1;
+            break;
+        }
+
+        ext_addr = vdi_get_ddr_map(soc_idx*MAX_NUM_VPU_CORE_CHIP);
 
         if (copy_to_user((int *)arg, &ext_addr, sizeof(int)) != 0) {
             pr_err("%s %d failed\n", __FUNCTION__, __LINE__);
@@ -1359,6 +1406,7 @@ static long _vc_drv_vdec_ioctl(struct file *filp, u_int cmd, u_long arg)
     struct drv_vc_chn_info *pstChnInfo = (struct drv_vc_chn_info *)filp->private_data;
     unsigned int minor;
     int isJpeg = 0, i = 0;
+    int soc_cnt = vc_drv_get_soc_cnt();
 
     if(pstChnInfo)
        minor = pstChnInfo->channel_index;
@@ -1368,7 +1416,7 @@ static long _vc_drv_vdec_ioctl(struct file *filp, u_int cmd, u_long arg)
             return s32Ret;
         }
 
-        if(minor < 0 || minor > VDEC_MAX_CHN_NUM) {
+        if(minor < 0 || minor >= VDEC_MAX_CHN_NUM * soc_cnt) {
             pr_err("invalid channel index %d.\n", minor);
             return -1;
         }
@@ -1389,7 +1437,7 @@ static long _vc_drv_vdec_ioctl(struct file *filp, u_int cmd, u_long arg)
         }
         spin_lock_irqsave(&vc_spinlock, flags);
         if (isJpeg) {
-            for (i = jpegChnStart; i < JPEG_MAX_CHN_NUM; i++) {
+            for (i = jpegChnStart * soc_cnt; i < JPEG_MAX_CHN_NUM * soc_cnt; i++) {
                 if (jpegDecChnBitMap[i] == 0){
                     jpegDecChnBitMap[i] = 1;
                     vdec_chn_info[i].is_jpeg = true;
@@ -1401,9 +1449,8 @@ static long _vc_drv_vdec_ioctl(struct file *filp, u_int cmd, u_long arg)
             pr_err("get chn fd failed, not enough jpeg dec chn\n");
             return -1;
         } else {
-            for (i = 0; i < VC_MAX_CHN_NUM*2; i++){
-                if (!(vdecChnBitMap & ((uint64_t)1 << i))) {
-                    vdecChnBitMap |= ((uint64_t)1 << i);
+            for (i = 0; i < VC_MAX_CHN_NUM * 2 * soc_cnt; i++) {
+                if (!test_and_set_bit(i, vdecChnBitMap)) {
                     vdec_chn_info[i].is_jpeg = false;
                     spin_unlock_irqrestore(&vc_spinlock, flags);
                     return i;
@@ -1415,7 +1462,7 @@ static long _vc_drv_vdec_ioctl(struct file *filp, u_int cmd, u_long arg)
         }
     }
 
-    if (minor < 0 || minor > VDEC_MAX_CHN_NUM) {
+    if (minor < 0 || minor >= VDEC_MAX_CHN_NUM * soc_cnt) {
         pr_err("invalid dec channel index %d.\n", minor);
         return -1;
     }
@@ -1441,6 +1488,14 @@ static long _vc_drv_vdec_ioctl(struct file *filp, u_int cmd, u_long arg)
             s32Ret = DRV_ERR_VDEC_EXIST;
             break;
         }
+        /* Same check as the encoder: refuse a chip index with no device. */
+        if (stChnAttr.u8SocIdx >= (unsigned int)vc_drv_get_soc_cnt()) {
+            pr_err("invalid soc index %u, only %d device(s) present\n",
+                   stChnAttr.u8SocIdx, vc_drv_get_soc_cnt());
+            s32Ret = -1;
+            break;
+        }
+
         if (stChnAttr.stBufferInfo.bitstream_buffer != NULL) {
             if(stChnAttr.enType == PT_JPEG || stChnAttr.enType == PT_MJPEG ||
                 stChnAttr.enMode == VIDEO_MODE_STREAM) {
@@ -1569,6 +1624,10 @@ static long _vc_drv_vdec_ioctl(struct file *filp, u_int cmd, u_long arg)
         stChnAttr.stBufferInfo.frame_buffer = frame_buffer;
         stChnAttr.stBufferInfo.Ytable_buffer = Ytable_buffer;
         stChnAttr.stBufferInfo.Ctable_buffer = Ctable_buffer;
+        /* same as the encoder: make sure the table can hold this channel number */
+        s32Ret = vdec_chn_arrays_grow(soc_cnt);
+        if (s32Ret != 0)
+            break;
         s32Ret = drv_vdec_create_chn(minor, &stChnAttr);
         if (s32Ret != 0) {
             pr_err("drv_vdec_create_chn with %d\n", s32Ret);
@@ -1928,7 +1987,8 @@ static unsigned int _vc_drv_poll(struct file *filp,
     unsigned int minor = -1;
     struct drv_vc_chn_info *pstChnInfo = (struct drv_vc_chn_info *)filp->private_data;
 
-    if(pstChnInfo && pstChnInfo->channel_index >= 0) {
+    if(pstChnInfo && pstChnInfo->channel_index >= 0 &&
+        pstChnInfo->channel_index < VC_DRV_MAX_VENC_CHN_TOTAL) {
         minor = pstChnInfo->channel_index;
         poll_wait(filp, &tVencWaitQueue[minor], wait);
 
@@ -1948,7 +2008,8 @@ static unsigned int _vdec_drv_poll(struct file *filp,
     unsigned int minor = -1;
     struct drv_vc_chn_info *pstChnInfo = (struct drv_vc_chn_info *)filp->private_data;
 
-    if(pstChnInfo && pstChnInfo->channel_index >= 0) {
+    if(pstChnInfo && pstChnInfo->channel_index >= 0 &&
+        pstChnInfo->channel_index < VC_DRV_MAX_VDEC_CHN_TOTAL) {
         minor = pstChnInfo->channel_index;
         poll_wait(filp, &tVdecWaitQueue[minor], wait);
 
@@ -1965,7 +2026,8 @@ static int _vc_drv_venc_release(struct inode *inode, struct file *filp)
     struct drv_vc_chn_info *pstChnInfo = (struct drv_vc_chn_info *)filp->private_data;
     unsigned long flags;
 
-    if (!pstChnInfo || pstChnInfo->channel_index < 0)
+    if (!pstChnInfo || pstChnInfo->channel_index < 0 ||
+        pstChnInfo->channel_index >= VC_DRV_MAX_VENC_CHN_TOTAL)
         return 0;
 
     if (!atomic_dec_and_test(&pstChnInfo->ref_cnt))
@@ -1980,7 +2042,7 @@ static int _vc_drv_venc_release(struct inode *inode, struct file *filp)
             jpegEncChnBitMap[pstChnInfo->channel_index] = 0;
             pstChnInfo->is_jpeg = false;
         } else {
-            vencChnBitMap &= ~(1 << pstChnInfo->channel_index);
+            clear_bit(pstChnInfo->channel_index, vencChnBitMap);
         }
         spin_unlock_irqrestore(&vc_spinlock, flags);
         filp->private_data = NULL;
@@ -1998,7 +2060,7 @@ static int _vc_drv_venc_release(struct inode *inode, struct file *filp)
         jpegEncChnBitMap[pstChnInfo->channel_index] = 0;
         pstChnInfo->is_jpeg = false;
     } else {
-        vencChnBitMap &= ~(1 << pstChnInfo->channel_index);
+        clear_bit(pstChnInfo->channel_index, vencChnBitMap);
     }
     spin_unlock_irqrestore(&vc_spinlock, flags);
     up(&vencSemArry[pstChnInfo->channel_index]);
@@ -2012,7 +2074,8 @@ static int _vc_drv_vdec_release(struct inode *inode, struct file *filp)
     struct drv_vc_chn_info *pstChnInfo = (struct drv_vc_chn_info *)filp->private_data;
     unsigned long flags;
 
-    if (!pstChnInfo || pstChnInfo->channel_index < 0)
+    if (!pstChnInfo || pstChnInfo->channel_index < 0 ||
+        pstChnInfo->channel_index >= VC_DRV_MAX_VDEC_CHN_TOTAL)
         return 0;
 
     if (!atomic_dec_and_test(&pstChnInfo->ref_cnt))
@@ -2027,7 +2090,7 @@ static int _vc_drv_vdec_release(struct inode *inode, struct file *filp)
             jpegDecChnBitMap[pstChnInfo->channel_index] = 0;
             pstChnInfo->is_jpeg = false;
         } else {
-            vdecChnBitMap &= ~((uint64_t)1 << pstChnInfo->channel_index);
+            clear_bit(pstChnInfo->channel_index, vdecChnBitMap);
         }
         spin_unlock_irqrestore(&vc_spinlock, flags);
         filp->private_data = NULL;
@@ -2044,7 +2107,7 @@ static int _vc_drv_vdec_release(struct inode *inode, struct file *filp)
         jpegDecChnBitMap[pstChnInfo->channel_index] = 0;
         pstChnInfo->is_jpeg = false;
     } else {
-        vdecChnBitMap &= ~((uint64_t)1 << pstChnInfo->channel_index);
+        clear_bit(pstChnInfo->channel_index, vdecChnBitMap);
     }
     spin_unlock_irqrestore(&vc_spinlock, flags);
     up(&vdecSemArry[pstChnInfo->channel_index]);
@@ -2097,7 +2160,7 @@ static int _vc_drv_register_cdev(struct vc_drv_device *vdev)
     vencSemArry = vzalloc(sizeof(struct semaphore) * VENC_MAX_CHN_NUM * MAX_NUM_SOPHON_SOC);
     venc_chn_info = vzalloc(sizeof(struct drv_vc_chn_info) * VENC_MAX_CHN_NUM * MAX_NUM_SOPHON_SOC);
     jpegEncChnBitMap = vzalloc(sizeof(uint8_t) * JPEG_MAX_CHN_NUM * MAX_NUM_SOPHON_SOC);
-    for( i = 0; i <VENC_MAX_CHN_NUM; i++) {
+    for( i = 0; i < VC_DRV_MAX_VENC_CHN_TOTAL; i++) {
         init_waitqueue_head(&tVencWaitQueue[i]);
         sema_init(&vencSemArry[i], 1);
         atomic_set(&venc_chn_info[i].ref_cnt, 0);
@@ -2130,7 +2193,7 @@ static int _vc_drv_register_cdev(struct vc_drv_device *vdev)
     vdecSemArry = vzalloc(sizeof(struct semaphore) * VDEC_MAX_CHN_NUM * MAX_NUM_SOPHON_SOC);
     vdec_chn_info = vzalloc(sizeof(struct drv_vc_chn_info) * VDEC_MAX_CHN_NUM * MAX_NUM_SOPHON_SOC);
     jpegDecChnBitMap = vzalloc(sizeof(uint8_t) * JPEG_MAX_CHN_NUM * MAX_NUM_SOPHON_SOC);
-    for (i = 0; i < VDEC_MAX_CHN_NUM; i++) {
+    for (i = 0; i < VC_DRV_MAX_VDEC_CHN_TOTAL; i++) {
         init_waitqueue_head(&tVdecWaitQueue[i]);
         sema_init(&vdecSemArry[i], 1);
         atomic_set(&vdec_chn_info[i].ref_cnt, 0);
@@ -2154,7 +2217,7 @@ int vc_drv_plat_probe(struct platform_device *pdev)
     rc_proc_init(&pdev->dev);
     vdec_proc_init(&pdev->dev);
     codecinst_proc_init(&pdev->dev);
-    vc_bw_init(&pdev->dev);
+    vc_bw_init(1);
 
     pr_info("%s ok\n", __FUNCTION__);
     return ret;
@@ -2225,11 +2288,10 @@ static struct platform_driver vc_plat_driver = {
     #endif
 };
 #endif
-static int vc_drv_init(void)
+int vc_drv_init(void)
 {
     int ret = 0;
     struct vc_drv_device *vdev;
-
     vdev = vzalloc( sizeof(*vdev));
     if (!vdev) {
         return -ENOMEM;
@@ -2254,7 +2316,7 @@ static int vc_drv_init(void)
     return ret;
 }
 
-static void vc_drv_exit(void)
+void vc_drv_exit(void)
 {
     struct vc_drv_device *vdev = pVcDrvDevice;
 
@@ -2304,3 +2366,26 @@ MODULE_LICENSE("GPL");
 module_init(vc_drv_init);
 module_exit(vc_drv_exit);
 #endif
+
+void vc_drv_set_socnum(int num)
+{
+    platform_set_soc_cnt(num);
+    /* more chips means more channel numbers: grow the per-channel tables */
+    venc_chn_arrays_grow(num);
+    vdec_chn_arrays_grow(num);
+    /* Do not start the DDR bandwidth counters from here: this function also runs at
+     * the end of vc_exit() (see the PCIe glue), after vc_bw_exit() has cancelled the
+     * sampling work. Starting them again there would arm a timer in module memory
+     * that is freed moments later, and the timer interrupt then crashes the host.
+     * The counters are started in vc_drv_plat_probe (first chip) and in
+     * vc_drv_threadpool_init (every further chip). */
+}
+
+/* Called by the PCIe glue for every chip after the first one, while that chip is
+ * being added (never on the remove path). */
+void vc_drv_threadpool_init(int soc_idx)
+{
+    vdec_init_handle_pool(soc_idx);
+    /* and start the DDR bandwidth counters of the chips detected so far */
+    vc_bw_init(soc_idx + 1);
+}

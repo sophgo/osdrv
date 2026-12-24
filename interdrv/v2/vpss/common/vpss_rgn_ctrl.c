@@ -1,11 +1,6 @@
-#include <linux/clk.h>
-
-#include "base_ctx.h"
 #include <linux/defines.h>
 #include <linux/common.h>
-#include <linux/comm_buffer.h>
 
-#include <vpss_cb.h>
 #include "vpss_debug.h"
 #include "vpss.h"
 #include "vpss_core.h"
@@ -126,7 +121,6 @@ s32 vpss_set_rgn_coverex_cfg(vpss_grp vpss_grp, vpss_chn vpss_chn, struct rgn_co
 	if (ret != 0)
 		return ret;
 
-
 	mutex_lock(&vpss_ctx[vpss_grp]->lock);
 	memcpy(&vpss_ctx[vpss_grp]->chn_cfgs[vpss_chn].rgn_coverex_cfg, cfg, sizeof(*cfg));
 	mutex_unlock(&vpss_ctx[vpss_grp]->lock);
@@ -147,7 +141,6 @@ s32 vpss_set_rgn_mosaic_cfg(vpss_grp vpss_grp, vpss_chn vpss_chn, struct rgn_mos
 	if (ret != 0)
 		return ret;
 
-
 	mutex_lock(&vpss_ctx[vpss_grp]->lock);
 	memcpy(&vpss_ctx[vpss_grp]->chn_cfgs[vpss_chn].rgn_mosaic_cfg, cfg, sizeof(*cfg));
 	mutex_unlock(&vpss_ctx[vpss_grp]->lock);
@@ -155,18 +148,22 @@ s32 vpss_set_rgn_mosaic_cfg(vpss_grp vpss_grp, vpss_chn vpss_chn, struct rgn_mos
 	return 0;
 }
 
-s32 vpss_get_rgn_ow_addr(vpss_grp vpss_grp, vpss_chn vpss_chn, u32 layer,
-		rgn_handle handle, u64 *addr)
+s32 vpss_get_rgn_ow_addr(void *dev, vpss_grp vpss_grp,
+		vpss_chn vpss_chn, u32 layer, rgn_handle handle, u64 *addr)
 {
 	s32 ret, dev_idx, i, j;
 	u8 ow_inst;
 	mmf_chn_s chn;
 	struct vpss_job *job;
+	struct vpss_device *vpss_dev = (struct vpss_device *)dev;
 	struct vpss_ctx **vpss_ctx = vpss_get_ctx();
 
 	ret = mod_check_null_ptr(ID_VPSS, addr);
 	if (ret != 0)
 		return ret;
+
+	if (!vpss_dev)
+		return -EINVAL;
 
 	ret = check_vpss_id(vpss_grp, vpss_chn);
 	if (ret != 0)
@@ -199,7 +196,7 @@ s32 vpss_get_rgn_ow_addr(vpss_grp vpss_grp, vpss_chn vpss_chn, u32 layer,
 		return -1;
 	}
 
-	sclr_gop_ow_get_addr(dev_idx, layer, ow_inst, addr);
+	sclr_gop_ow_get_addr(vpss_dev->scaler, dev_idx, layer, ow_inst, addr);
 	mutex_unlock(&vpss_ctx[vpss_grp]->lock);
 
 	return 0;

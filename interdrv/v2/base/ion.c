@@ -15,8 +15,10 @@
 #include <linux/defines.h>
 #include <linux/base_uapi.h>
 #include "ion.h"
+#ifndef PLATFORM_PCIE
 #include "ion/ion.h"
 #include "ion/cvitek/cvitek_ion_alloc.h"
+#endif
 #include <linux/dma-mapping.h>
 #include "base_debug.h"
 
@@ -27,6 +29,8 @@ struct mem_mapping {
 	void *vir_addr;
 	void *dmabuf;
 	pid_t fd_pid;
+	void *ion_handle;
+	int soc_idx;
 	struct hlist_node node;
 	struct list_head lnode;
 };
@@ -35,42 +39,19 @@ static int ion_debug_alloc_free;
 module_param(ion_debug_alloc_free, int, 0644);
 
 static DEFINE_SPINLOCK(ion_lock);
-static DEFINE_HASHTABLE(ion_hash, 8);
+#ifdef PLATFORM_PCIE
+extern uint64_t pcie_ion_alloc(int soc_idx, uint32_t len, void **ion_handle);
+extern unsigned int pcie_ion_free(void *ion_handle);
+#endif
+static struct hlist_head ion_hash[MAX_NUM_SOPHON_SOC][256];
 
-void base_ion_cleanup_tgid(pid_t tgid)
+int32_t base_ion_hash_init(void)
 {
-	struct mem_mapping *obj;
-	struct hlist_node *tmp;
-	int bkt;
-	LIST_HEAD(to_free);
+	int i;
 
-	/*
-	 * NOTE: We must not call dma_buf_put()/end_cpu_access() under spinlock
-	 * because those paths may sleep. We only unlink objects here.
-	 */
-	spin_lock(&ion_lock);
-	hash_for_each_safe(ion_hash, bkt, tmp, obj, node) {
-		if (obj->fd_pid != tgid)
-			continue;
-		hash_del(&obj->node);
-		list_add(&obj->lnode, &to_free);
-	}
-	spin_unlock(&ion_lock);
-
-	while (!list_empty(&to_free)) {
-		struct dma_buf *dmabuf;
-
-		obj = list_first_entry(&to_free, struct mem_mapping, lnode);
-		list_del(&obj->lnode);
-
-		dmabuf = (struct dma_buf *)obj->dmabuf;
-		if (dmabuf) {
-			dma_buf_end_cpu_access(dmabuf, DMA_TO_DEVICE);
-			/* Drop base.ko's extra ref taken by dma_buf_get() */
-			dma_buf_put(dmabuf);
-		}
-		kfree(obj);
-	}
+	for (i = 0; i < MAX_NUM_SOPHON_SOC; i++)
+		hash_init(ion_hash[i]);
+	return 0;
 }
 
 static int32_t mem_put(struct mem_mapping *mem_info)
@@ -86,7 +67,7 @@ static int32_t mem_put(struct mem_mapping *mem_info)
 	INIT_LIST_HEAD(&p->lnode);
 
 	spin_lock(&ion_lock);
-	hash_add(ion_hash, &p->node, p->phy_addr);
+	hash_add(ion_hash[mem_info->soc_idx], &p->node, p->phy_addr);
 	spin_unlock(&ion_lock);
 
 	return 0;
@@ -100,7 +81,7 @@ static int32_t mem_get(struct mem_mapping *mem_info)
 	uint64_t key = mem_info->phy_addr;
 
 	spin_lock(&ion_lock);
-	hash_for_each_possible_safe(ion_hash, obj, tmp, node, key) {
+	hash_for_each_possible_safe(ion_hash[mem_info->soc_idx], obj, tmp, node, key) {
 		if (obj->phy_addr == key) {
 			memcpy(mem_info, obj, sizeof(*mem_info));
 			hash_del(&obj->node);
@@ -114,23 +95,59 @@ static int32_t mem_get(struct mem_mapping *mem_info)
 	return ret;
 }
 
-static int32_t mem_dump(void)
+#ifdef PLATFORM_PCIE
+static int32_t pcie_base_ion_alloc(int soc_idx, uint64_t *addr_p, void **addr_v, uint32_t len,
+	uint32_t is_cached, uint8_t *name)
 {
-	int32_t cnt = 0, bkt;
-	struct mem_mapping *obj;
+	struct mem_mapping mem_info;
 
-	spin_lock(&ion_lock);
-	hash_for_each(ion_hash, bkt, obj, node) {
-		TRACE_BASE(DBG_INFO, "ion addr=0x%llx, dmabuf_fd=%d\n",
-			obj->phy_addr, obj->dmabuf_fd);
-		cnt++;
+	memset(&mem_info, 0, sizeof(mem_info));
+	mem_info.phy_addr = pcie_ion_alloc(soc_idx, len, &mem_info.ion_handle);
+	if (!mem_info.phy_addr) {
+		TRACE_BASE(DBG_ERR, "pcie_ion_alloc len=0x%x failed\n", len);
+		return -ENOMEM;
 	}
-	spin_unlock(&ion_lock);
-
-	TRACE_BASE(DBG_INFO, "ion block total=%d\n", cnt);
-	return cnt;
+	mem_info.dmabuf = NULL;
+	mem_info.dmabuf_fd = 0;
+	mem_info.vir_addr = NULL;
+	mem_info.fd_pid = current->pid;
+	mem_info.soc_idx = soc_idx;
+	mem_info.size = len;
+	if (mem_put(&mem_info)) {
+		TRACE_BASE(DBG_ERR, "allocate mm put failed\n");
+		return -ENOMEM;
+	}
+	*addr_p = mem_info.phy_addr;
+	*addr_v = NULL;
+	return 0;
 }
 
+static int32_t pcie_base_ion_free(int soc_idx, uint64_t addr_p, int32_t *size)
+{
+	struct mem_mapping mem_info;
+	memset(&mem_info, 0, sizeof(struct mem_mapping));
+	mem_info.phy_addr = addr_p;
+	mem_info.soc_idx = soc_idx;
+	if (mem_get(&mem_info)) {
+		TRACE_BASE(DBG_ERR, "ion get failed, addr:0x%llx\n", addr_p);
+		return -ENOMEM;
+	}
+	pcie_ion_free(mem_info.ion_handle);
+	if (size)
+		*size = mem_info.size;
+	return 0;
+}
+
+int32_t base_ion_alloc(int soc_idx, uint64_t *p_paddr, void **pp_vaddr, uint8_t *buf_name, uint32_t buf_len, bool is_cached)
+{
+	return pcie_base_ion_alloc(soc_idx, p_paddr, pp_vaddr, buf_len, is_cached, buf_name);
+}
+
+int32_t base_ion_free(int soc_idx, uint64_t phy_addr)
+{
+	return pcie_base_ion_free(soc_idx, phy_addr, NULL);
+}
+#else
 static int32_t _base_ion_alloc(uint64_t *addr_p, void **addr_v, uint32_t len,
 	uint32_t is_cached, uint8_t *name)
 {
@@ -183,6 +200,7 @@ static int32_t _base_ion_alloc(uint64_t *addr_p, void **addr_v, uint32_t len,
 	mem_info.phy_addr = ionbuf->paddr;
 	mem_info.size = len;
 	mem_info.fd_pid = current->tgid;
+	mem_info.soc_idx = 0;
 	if (mem_put(&mem_info)) {
 		TRACE_BASE(DBG_ERR, "allocate mm put failed\n");
 		return -ENOMEM;
@@ -209,6 +227,7 @@ static int32_t _base_ion_free(uint64_t addr_p, int32_t *size)
 	//get from memory manager
 	memset(&mem_info, 0, sizeof(struct mem_mapping));
 	mem_info.phy_addr = addr_p;
+	mem_info.soc_idx = 0;
 	if (mem_get(&mem_info)) {
 		TRACE_BASE(DBG_ERR, "dmabuf_fd get failed, addr:0x%llx\n", addr_p);
 		return -ENOMEM;
@@ -249,45 +268,105 @@ static int32_t _base_ion_free(uint64_t addr_p, int32_t *size)
 	return 0;
 }
 
-int32_t base_ion_free2(uint64_t phy_addr, int32_t *size)
+int32_t base_ion_alloc(uint64_t *p_paddr, void **pp_vaddr, uint8_t *buf_name, uint32_t buf_len, bool is_cached)
 {
-	return _base_ion_free(phy_addr, size);
+	return _base_ion_alloc(p_paddr, pp_vaddr, buf_len, is_cached, buf_name);
 }
 
 int32_t base_ion_free(uint64_t phy_addr)
 {
 	return _base_ion_free(phy_addr, NULL);
 }
-EXPORT_SYMBOL_GPL(base_ion_free);
-
-int32_t base_ion_alloc(uint64_t *p_paddr, void **pp_vaddr, uint8_t *buf_name, uint32_t buf_len, bool is_cached)
-{
-	return _base_ion_alloc(p_paddr, pp_vaddr, buf_len, is_cached, buf_name);
-}
+#endif
 EXPORT_SYMBOL_GPL(base_ion_alloc);
+EXPORT_SYMBOL_GPL(base_ion_free);
 
 int32_t base_ion_cache_invalidate(uint64_t addr_p, void *addr_v, uint32_t len)
 {
+#ifndef PLATFORM_PCIE
 	arch_sync_dma_for_device(addr_p, len, DMA_FROM_DEVICE);
 
 	/*	*/
 	smp_mb();
+#endif
 	return 0;
 }
 EXPORT_SYMBOL_GPL(base_ion_cache_invalidate);
 
 int32_t base_ion_cache_flush(uint64_t addr_p, void *addr_v, uint32_t len)
 {
+#ifndef PLATFORM_PCIE
 	arch_sync_dma_for_device(addr_p, len, DMA_TO_DEVICE);
 
 	/*	*/
 	smp_mb();
+#endif
 	return 0;
 }
 EXPORT_SYMBOL_GPL(base_ion_cache_flush);
+
+#ifndef PLATFORM_PCIE
+void base_ion_cleanup_tgid(pid_t tgid)
+{
+	struct mem_mapping *obj;
+	struct hlist_node *tmp;
+	int bkt;
+	LIST_HEAD(to_free);
+
+	/*
+	 * NOTE: We must not call dma_buf_put()/end_cpu_access() under spinlock
+	 * because those paths may sleep. We only unlink objects here.
+	 */
+	spin_lock(&ion_lock);
+	hash_for_each_safe(ion_hash[0], bkt, tmp, obj, node) {
+		if (obj->fd_pid != tgid)
+			continue;
+		hash_del(&obj->node);
+		list_add(&obj->lnode, &to_free);
+	}
+	spin_unlock(&ion_lock);
+
+	while (!list_empty(&to_free)) {
+		struct dma_buf *dmabuf;
+
+		obj = list_first_entry(&to_free, struct mem_mapping, lnode);
+		list_del(&obj->lnode);
+
+		dmabuf = (struct dma_buf *)obj->dmabuf;
+		if (dmabuf) {
+			dma_buf_end_cpu_access(dmabuf, DMA_TO_DEVICE);
+			/* Drop base.ko's extra ref taken by dma_buf_get() */
+			dma_buf_put(dmabuf);
+		}
+		kfree(obj);
+	}
+}
+
+static int32_t mem_dump(void)
+{
+	int32_t cnt = 0, bkt;
+	struct mem_mapping *obj;
+
+	spin_lock(&ion_lock);
+	hash_for_each(ion_hash[0], bkt, obj, node) {
+		TRACE_BASE(DBG_INFO, "ion addr=0x%llx, dmabuf_fd=%d\n",
+			obj->phy_addr, obj->dmabuf_fd);
+		cnt++;
+	}
+	spin_unlock(&ion_lock);
+
+	TRACE_BASE(DBG_INFO, "ion block total=%d\n", cnt);
+	return cnt;
+}
+
+int32_t base_ion_free2(uint64_t phy_addr, int32_t *size)
+{
+	return _base_ion_free(phy_addr, size);
+}
 
 int32_t base_ion_dump(void)
 {
 	return mem_dump();
 }
 EXPORT_SYMBOL_GPL(base_ion_dump);
+#endif

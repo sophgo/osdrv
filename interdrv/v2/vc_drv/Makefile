@@ -73,6 +73,7 @@ VPU_SOURCES = cnm_driver/vpu/vdi/linux/vdi.c \
 
 JPU_SOURCES =	cnm_driver/jpeg/jpuapi/jpuapi.c 	\
 				cnm_driver/jpeg/jpuapi/jpuapifunc.c	\
+				cnm_driver/jpeg/jdi/mm.c		\
 				cnm_driver/jpeg/jdi/linux/jdi.c		\
 				cnm_driver/jpeg/jdi/linux/driver/jpu_core_res.c	\
 				cnm_driver/jpeg/jdi/linux/driver/jpeg.c	\
@@ -96,7 +97,14 @@ KBUILD_EXTRA_SYMBOLS += $(PWD)/../base/Module.symvers
 KBUILD_EXTRA_SYMBOLS += $(PWD)/../sys/Module.symvers
 
 ccflags-y += $(VC_DRV_HEADER) -DUSE_KERNEL_MODE -DKERNEL_MODE -DENABLE_DEC -DMJPEG_INTERFACE_API -DCNM_WAVE_SERIES
+
+# PCIE 构建时不开 PLATFORM_SOC / VC_SUPPORT_CLOCK_CONTROL：
+# 无 of match、无 module_init（由 bmsophon glue 调 vc_drv_init/exit）、无时钟控制
+ifdef PLATFORM_PCIE
+ccflags-y += -DPLATFORM_PCIE
+else
 ccflags-y += -DPLATFORM_SOC -DVC_SUPPORT_CLOCK_CONTROL
+endif
 
 ccflags-y += -DRV_TEST
 ifeq ($(CONFIG_TOOLCHAIN_GLIBC_ARM64_V1131), y)

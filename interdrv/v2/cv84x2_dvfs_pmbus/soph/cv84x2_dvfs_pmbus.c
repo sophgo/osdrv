@@ -28,6 +28,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/mutex.h>
+#include <linux/version.h>
 
 /* ===== SoC physical base addresses ===== */
 #define CV84X2_PMBUS_I2C_BASE	0x05036000UL	/* PMBUS0 controller */
@@ -113,7 +114,9 @@
 /* Default rail voltage applied once at probe (mV). Probe-time write is
  * best-effort: failure only warns, never aborts probe.
  */
-#define DEFAULT_VOLT_MV		940
+#define DEFAULT_VOLT_MV		930
+#define DEFAULT_CPU_MHZ		2300
+#define DEFAULT_TPU_MHZ		1900
 
 /* PLL: 25MHz step, fbdiv range 16-320 */
 #define PLL_MHZ_STEP		25
@@ -1231,13 +1234,28 @@ static int cv84x2_dvfs_pmbus_probe(struct platform_device *pdev)
 	else
 		dev_info(dev, "default rail voltage set to %umV\n", DEFAULT_VOLT_MV);
 
+	/* default operating point: volt first, then freq */
+	ret = freq_set_mhz(d, false, DEFAULT_CPU_MHZ);
+	if (ret)
+		dev_warn(dev, "failed to set CPU %uMHz: %d (continue)\n",
+			 DEFAULT_CPU_MHZ, ret);
+
+	ret = freq_set_mhz(d, true, DEFAULT_TPU_MHZ);
+	if (ret)
+		dev_warn(dev, "failed to set TPU %uMHz: %d (continue)\n",
+			 DEFAULT_TPU_MHZ, ret);
+
 	dev_info(dev, "cv84x2-dvfs-pmbus ready: pmic=%s addr=0x%02x\n",
 		 pmic_name(d->pmic), d->pmic_addr);
 	dev_info(dev, "  /sys/.../cv84x2-dvfs/  cpu_volt_mv|cpu_freq_mhz|tpu_freq_mhz RW, dvfs_table|vote RW, info RO\n");
 	return 0;
 }
 
+#if KERNEL_VERSION(6, 12, 0) > LINUX_VERSION_CODE
 static int cv84x2_dvfs_pmbus_remove(struct platform_device *pdev)
+#else
+static void cv84x2_dvfs_pmbus_remove(struct platform_device *pdev)
+#endif
 {
 	struct cv84x2_dvfs_pmbus *d = platform_get_drvdata(pdev);
 
@@ -1248,7 +1266,9 @@ static int cv84x2_dvfs_pmbus_remove(struct platform_device *pdev)
 		 */
 		pinmux_to_avs(d);
 	}
+#if KERNEL_VERSION(6, 12, 0) > LINUX_VERSION_CODE
 	return 0;
+#endif
 }
 
 static const struct of_device_id cv84x2_dvfs_pmbus_match[] = {

@@ -2,16 +2,13 @@
 #include <linux/ioctl.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
-//#include <linux/module.h>
-
-#include <vpss_cb.h>
+#include <linux/fs.h>
 
 #include "vpss_debug.h"
 #include "vpss_core.h"
 #include "vpss.h"
 #include "vpss_ioctl.h"
 #include "vpss_rgn_ctrl.h"
-#include "base_ctx.h"
 
 long vpss_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
@@ -341,7 +338,6 @@ long vpss_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		vpss_chn vpss_chn = cfg->vpss_chn;
 		vpss_ldc_attr_s *ldc_attr = &cfg->ldc_attr;
 
-		// vpss_get_chn_rotation(vpss_grp, vpss_chn, &cfg->rotation);
 		CHECK_IOCTL_CMD(cmd, struct vpss_chn_ldc_cfg);
 		ret = vpss_get_chn_ldc_attr(vpss_grp, vpss_chn, ldc_attr);
 		break;
@@ -685,9 +681,13 @@ long vpss_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case VPSS_BM_SEND_FRAME:
 	{
 		bm_vpss_cfg *cfg = (bm_vpss_cfg *)kdata;
+		struct vpss_device *dev = NULL;
+
+		if (filp->private_data)
+			dev = container_of(filp->private_data, struct vpss_device, miscdev);
 
 		CHECK_IOCTL_CMD(cmd, bm_vpss_cfg);
-		ret = vpss_bm_send_frame(cfg);
+		ret = vpss_bm_send_frame(dev, cfg);
 		break;
 	}
 

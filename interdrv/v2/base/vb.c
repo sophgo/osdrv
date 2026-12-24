@@ -15,7 +15,9 @@ module_param(vb_max_pools, uint, 0644);
 uint32_t vb_pool_max_blk = 128;
 module_param(vb_pool_max_blk, uint, 0644);
 
+#ifndef PLATFORM_PCIE
 static struct vb_cfg g_vb_config;
+#endif
 static struct vb_pool_ctx *g_vb_ctx;
 static atomic_t ref_count = ATOMIC_INIT(0);
 
@@ -25,7 +27,7 @@ static DEFINE_MUTEX(g_pool_lock);
 static DEFINE_MUTEX(g_hash_lock);
 
 int32_t vb_print_pool(vb_pool poolid);
-DEFINE_HASHTABLE(vb_hash, 8);
+static struct hlist_head vb_hash[MAX_NUM_SOPHON_SOC][256];
 
 #define CHECK_VB_HANDLE_NULL(x)							\
 	do {									\
@@ -71,20 +73,22 @@ DEFINE_HASHTABLE(vb_hash, 8);
 		}								\
 	} while (0)
 
+static vb_blk vb_create_block_impl(int soc_idx, uint64_t phy_addr, void *vir_addr, vb_pool pool_id, bool is_external);
+
 static inline bool is_pool_inited(vb_pool poolid)
 {
 	return (g_vb_ctx[poolid].membase == 0) ? false : true;
 }
 
 
-static bool _vb_hash_del(uint64_t phy_addr)
+static bool _vb_hash_del(int soc_idx, uint64_t phy_addr)
 {
 	bool is_found = false;
 	struct vb_s *obj;
 	struct hlist_node *tmp;
 
 	mutex_lock(&g_hash_lock);
-	hash_for_each_possible_safe(vb_hash, obj, tmp, node, phy_addr) {
+	hash_for_each_possible_safe(vb_hash[soc_idx], obj, tmp, node, phy_addr) {
 		if (obj->phy_addr == phy_addr) {
 			hash_del(&obj->node);
 			is_found = true;
@@ -96,13 +100,13 @@ static bool _vb_hash_del(uint64_t phy_addr)
 	return is_found;
 }
 
-static bool _vb_hash_find(uint64_t phy_addr, struct vb_s **vb)
+static bool _vb_hash_find(int soc_idx, uint64_t phy_addr, struct vb_s **vb)
 {
 	bool is_found = false;
 	struct vb_s *obj;
 
 	mutex_lock(&g_hash_lock);
-	hash_for_each_possible(vb_hash, obj, node, phy_addr) {
+	hash_for_each_possible(vb_hash[soc_idx], obj, node, phy_addr) {
 		if (obj->phy_addr == phy_addr) {
 			is_found = true;
 			break;
@@ -115,21 +119,6 @@ static bool _vb_hash_find(uint64_t phy_addr, struct vb_s **vb)
 	return is_found;
 }
 
-static bool _is_comm_vb_released(void)
-{
-	uint32_t i;
-
-	for (i = 0; i < VB_MAX_COMM_POOLS; ++i) {
-		if (is_pool_inited(i)) {
-			if (FIFO_CAPACITY(&g_vb_ctx[i].freelist) != FIFO_SIZE(&g_vb_ctx[i].freelist)) {
-				TRACE_BASE(DBG_INFO, "pool(%d) blk has not been all released yet\n", i);
-				return false;
-			}
-		}
-	}
-	return true;
-}
-
 int32_t vb_print_pool(vb_pool poolid)
 {
 	struct vb_s *vb;
@@ -139,7 +128,7 @@ int32_t vb_print_pool(vb_pool poolid)
 	CHECK_VB_POOL_VALID_STRONG(poolid);
 
 	mutex_lock(&g_hash_lock);
-	hash_for_each(vb_hash, bkt, vb, node) {
+	hash_for_each(vb_hash[0], bkt, vb, node) {
 		if (vb->poolid == poolid) {
 			sprintf(str, "Pool[%d] vb paddr(%#llx) usr_cnt(%d) /",
 				vb->poolid, vb->phy_addr, vb->usr_cnt.counter);
@@ -159,35 +148,12 @@ int32_t vb_print_pool(vb_pool poolid)
 }
 EXPORT_SYMBOL_GPL(vb_print_pool);
 
-static int32_t _vb_set_config(struct vb_cfg *vb_cfg)
-{
-	int i;
-
-	if (vb_cfg->comm_pool_cnt > VB_COMM_POOL_MAX_CNT) {
-		TRACE_BASE(DBG_ERR, "Invalid comm_pool_cnt(%d)\n", vb_cfg->comm_pool_cnt);
-		return ERR_VB_ILLEGAL_PARAM;
-	}
-
-	for (i = 0; i < vb_cfg->comm_pool_cnt; ++i) {
-		if (vb_cfg->comm_pool[i].blk_size == 0
-			|| vb_cfg->comm_pool[i].blk_cnt == 0
-			|| vb_cfg->comm_pool[i].blk_cnt > vb_pool_max_blk) {
-			TRACE_BASE(DBG_ERR, "Invalid pool cfg, pool(%d), blk_size(%d), blk_cnt(%d)\n",
-				i, vb_cfg->comm_pool[i].blk_size,
-				vb_cfg->comm_pool[i].blk_cnt);
-			return ERR_VB_ILLEGAL_PARAM;
-		}
-	}
-	g_vb_config = *vb_cfg;
-
-	return 0;
-}
-
 static void _vb_cleanup(void)
 {
 	struct vb_s *vb;
 	int bkt, i;
 	struct hlist_node *tmp;
+#ifndef PLATFORM_PCIE
 	struct vb_pool_ctx *pool_ctx;
 	struct vb_req *req, *req_tmp;
 
@@ -214,19 +180,431 @@ static void _vb_cleanup(void)
 			memset(pool_ctx, 0, sizeof(struct vb_pool_ctx));
 		}
 	}
+#endif
 
 	// free comm vb blk
 	mutex_lock(&g_hash_lock);
-	hash_for_each_safe(vb_hash, bkt, tmp, vb, node) {
-		if ((vb->poolid >= VB_MAX_COMM_POOLS) && (vb->poolid < vb_max_pools))
-			continue;
-		if (vb->poolid == VB_STATIC_POOLID)
-			base_ion_free(vb->phy_addr);
-		hash_del(&vb->node);
-		vfree(vb);
+	for (i = 0; i < MAX_NUM_SOPHON_SOC; i++) {
+		hash_for_each_safe(vb_hash[i], bkt, tmp, vb, node) {
+			if ((vb->poolid >= VB_MAX_COMM_POOLS) && (vb->poolid < vb_max_pools))
+				continue;
+			if (vb->poolid == VB_STATIC_POOLID)
+#ifdef PLATFORM_PCIE
+				base_ion_free(vb->soc_idx, vb->phy_addr);
+#else
+				base_ion_free(vb->phy_addr);
+#endif
+			hash_del(&vb->node);
+			vfree(vb);
+		}
 	}
 	mutex_unlock(&g_hash_lock);
+}
 
+vb_pool find_vb_pool(uint32_t blk_size)
+{
+	vb_pool poolid = VB_INVALID_POOLID;
+	int i;
+
+	for (i = 0; i < VB_COMM_POOL_MAX_CNT; ++i) {
+		if (!is_pool_inited(i))
+			continue;
+		if (g_vb_ctx[i].ownerid != POOL_OWNER_COMMON)
+			continue;
+		if (g_vb_ctx[i].free_blk_cnt == 0)
+			continue;
+		if (blk_size > g_vb_ctx[i].blk_size)
+			continue;
+		if ((poolid == VB_INVALID_POOLID)
+			|| (g_vb_ctx[poolid].blk_size > g_vb_ctx[i].blk_size))
+			poolid = i;
+	}
+	return poolid;
+}
+EXPORT_SYMBOL_GPL(find_vb_pool);
+
+static vb_blk _vb_get_block_static(int soc_idx, uint32_t blk_size)
+{
+	int32_t ret = 0;
+	uint64_t phy_addr = 0;
+	void *ion_v = NULL;
+
+	//allocate with ion
+#ifdef PLATFORM_PCIE
+	ret = base_ion_alloc(soc_idx, &phy_addr, &ion_v, "static_pool", blk_size, true);
+#else
+	ret = base_ion_alloc(&phy_addr, &ion_v, "static_pool", blk_size, true);
+#endif
+	if (ret) {
+		TRACE_BASE(DBG_ERR, "base_ion_alloc fail! ret(%d)\n", ret);
+		return VB_INVALID_HANDLE;
+	}
+
+	return vb_create_block_impl(soc_idx, phy_addr, ion_v, VB_STATIC_POOLID, false);
+}
+
+/* _vb_get_block: acquice a vb_blk with specific size from pool.
+ *
+ * @param pool: the pool to acquice blk.
+ * @param blk_size: the size of vb_blk to acquire.
+ * @param modId: the Id of mod which acquire this blk
+ * @return: the vb_blk if available. otherwise, VB_INVALID_HANDLE.
+ */
+static vb_blk _vb_get_block(struct vb_pool_ctx *pool_ctx, u32 blk_size, mod_id_e mod_id)
+{
+	struct vb_s *p;
+
+	if (blk_size > pool_ctx->blk_size) {
+		TRACE_BASE(DBG_ERR, "PoolID(%#x) blksize(%d) > pool's(%d).\n"
+			, pool_ctx->poolid, blk_size, pool_ctx->blk_size);
+		return VB_INVALID_HANDLE;
+	}
+
+	mutex_lock(&pool_ctx->lock);
+	if (FIFO_EMPTY(&pool_ctx->freelist)) {
+		TRACE_BASE(DBG_INFO, "vb_pool owner(%#x) poolid(%#x) pool is empty.\n",
+			pool_ctx->ownerid, pool_ctx->poolid);
+		mutex_unlock(&pool_ctx->lock);
+		vb_print_pool(pool_ctx->poolid);
+		return VB_INVALID_HANDLE;
+	}
+
+	FIFO_POP(&pool_ctx->freelist, &p);
+	pool_ctx->free_blk_cnt--;
+	pool_ctx->min_free_blk_cnt =
+		(pool_ctx->free_blk_cnt < pool_ctx->min_free_blk_cnt) ?
+		pool_ctx->free_blk_cnt : pool_ctx->min_free_blk_cnt;
+	atomic_set(&p->usr_cnt, 1);
+	atomic_long_set(&p->mod_ids, BIT(mod_id));
+	mutex_unlock(&pool_ctx->lock);
+	TRACE_BASE(DBG_DEBUG, "Mod(%s) phy-addr(%#llx).\n", sys_get_modname(mod_id), p->phy_addr);
+	return (vb_blk)p;
+}
+
+void vb_cleanup(void)
+{
+	mutex_lock(&g_lock);
+	if (atomic_read(&ref_count) == 0) {
+		TRACE_BASE(DBG_INFO, "vb has already exited\n");
+		mutex_unlock(&g_lock);
+		return;
+	}
+	_vb_cleanup();
+	atomic_set(&ref_count, 0);
+	mutex_unlock(&g_lock);
+	TRACE_BASE(DBG_INFO, "vb_cleanup done\n");
+}
+
+/* vb_create_block: create a vb blk per phy-addr given.
+ *
+ * @param phy_addr: phy-address of the buffer for this new vb.
+ * @param vir_addr: virtual-address of the buffer for this new vb.
+ * @param pool_id: the pool of the vb belonging.
+ * @param is_external: if the buffer is not allocated by mmf
+ */
+static vb_blk vb_create_block_impl(int soc_idx, uint64_t phy_addr, void *vir_addr, vb_pool pool_id, bool is_external)
+{
+	struct vb_s *p = NULL;
+
+	/* One-shot blocks: VB_STATIC_POOLID means the memory is framework-allocated
+	 * (ion) and must be ion-freed on release; VB_EXTERNAL_POOLID means the memory
+	 * is foreign and must NOT be ion-freed. The two fields must agree, otherwise
+	 * the release path cannot tell whose memory it is. */
+	if ((pool_id == VB_STATIC_POOLID && is_external) ||
+	    (pool_id == VB_EXTERNAL_POOLID && !is_external)) {
+		TRACE_BASE(DBG_ERR, "invalid pool_id(%d) external(%d) combo, addr(%#llx)\n",
+			pool_id, is_external, phy_addr);
+		return VB_INVALID_HANDLE;
+	}
+
+	p = vmalloc(sizeof(*p));
+	if (!p) {
+		TRACE_BASE(DBG_ERR, "vmalloc failed.\n");
+		return VB_INVALID_HANDLE;
+	}
+
+	p->phy_addr = phy_addr;
+	p->vir_addr = vir_addr;
+	p->poolid = pool_id;
+	atomic_set(&p->usr_cnt, 1);
+	p->magic = VB_MAGIC;
+	atomic_long_set(&p->mod_ids, 0);
+	p->external = is_external;
+	p->soc_idx = soc_idx;
+	mutex_lock(&g_hash_lock);
+	hash_add(vb_hash[soc_idx], &p->node, p->phy_addr);
+	mutex_unlock(&g_hash_lock);
+
+	return (vb_blk)p;
+}
+EXPORT_SYMBOL_GPL(vb_create_block);
+
+static vb_blk vb_get_block_with_id_impl(int soc_idx, vb_pool pool_id, uint32_t blk_size, mod_id_e mod_id)
+{
+	vb_blk blk = VB_INVALID_HANDLE;
+
+	mutex_lock(&g_get_vb_lock);
+	// common pool
+	if (pool_id == VB_INVALID_POOLID) {
+		pool_id = find_vb_pool(blk_size);
+		if (pool_id == VB_INVALID_POOLID) {
+			TRACE_BASE(DBG_ERR, "No valid pool for size(%d).\n", blk_size);
+			goto get_vb_done;
+		}
+	} else if (pool_id == VB_STATIC_POOLID) {
+		blk = _vb_get_block_static(soc_idx, blk_size);		//need not mapping pool, allocate vb block directly
+		goto get_vb_done;
+	} else if (pool_id >= vb_max_pools) {
+		TRACE_BASE(DBG_ERR, " invalid VB Pool(%d)\n", pool_id);
+		goto get_vb_done;
+	} else {
+		if (!is_pool_inited(pool_id)) {
+			TRACE_BASE(DBG_ERR, "vb_pool(%d) isn't init yet.\n", pool_id);
+			goto get_vb_done;
+		}
+
+		if (blk_size > g_vb_ctx[pool_id].blk_size) {
+			TRACE_BASE(DBG_ERR, "required size(%d) > pool(%d)'s blk-size(%d).\n", blk_size, pool_id,
+					 g_vb_ctx[pool_id].blk_size);
+			goto get_vb_done;
+		}
+	}
+	blk = _vb_get_block(&g_vb_ctx[pool_id], blk_size, mod_id);
+
+get_vb_done:
+	mutex_unlock(&g_get_vb_lock);
+	return blk;
+}
+EXPORT_SYMBOL_GPL(vb_get_block_with_id);
+
+int32_t vb_release_block(vb_blk blk)
+{
+	struct vb_s *vb = (struct vb_s *)blk;
+	struct vb_s *vb_tmp;
+	struct vb_pool_ctx *pool;
+	int cnt;
+	int32_t result;
+	bool bReq = false;
+	struct vb_req *req, *tmp;
+
+	CHECK_VB_HANDLE_NULL(vb);
+	CHECK_VB_HANDLE_VALID(vb);
+	CHECK_VB_POOL_VALID_WEAK(vb->poolid);
+
+	cnt = atomic_sub_return(1, &vb->usr_cnt);
+	if (cnt <= 0) {
+		TRACE_BASE(DBG_DEBUG, "%p phy-addr(%#llx) release.\n",
+			__builtin_return_address(0), vb->phy_addr);
+
+		if ((vb->poolid == VB_EXTERNAL_POOLID) && vb->external) {
+			TRACE_BASE(DBG_DEBUG, "external buffer phy-addr(%#llx) release.\n", vb->phy_addr);
+			_vb_hash_del(vb->soc_idx, vb->phy_addr);
+			vfree(vb);
+			return 0;
+		}
+
+		//free VB_STATIC_POOLID
+		if (vb->poolid == VB_STATIC_POOLID) {
+			int32_t ret = 0;
+
+#ifdef PLATFORM_PCIE
+			ret = base_ion_free(((vb)->soc_idx), vb->phy_addr);
+#else
+			ret = base_ion_free(vb->phy_addr);
+#endif
+			_vb_hash_del(vb->soc_idx, vb->phy_addr);
+			vfree(vb);
+			return ret;
+		}
+
+		if (cnt < 0) {
+			int i = 0;
+			TRACE_BASE(DBG_WARN, "vb->phy_addr(%#llx) usr_cnt is zero.\n", vb->phy_addr);
+			pool = &g_vb_ctx[vb->poolid];
+			mutex_lock(&pool->lock);
+			FIFO_FOREACH(vb_tmp, &pool->freelist, i) {
+				if (vb_tmp->phy_addr == vb->phy_addr) {
+					mutex_unlock(&pool->lock);
+					atomic_set(&vb->usr_cnt, 0);
+					return 0;
+				}
+			}
+			mutex_unlock(&pool->lock);
+		}
+
+		pool = &g_vb_ctx[vb->poolid];
+		mutex_lock(&pool->lock);
+		memset(&vb->buf, 0, sizeof(vb->buf));
+		atomic_set(&vb->usr_cnt, 0);
+		atomic_long_set(&vb->mod_ids, 0);
+		FIFO_PUSH(&pool->freelist, vb);
+		++pool->free_blk_cnt;
+		mutex_unlock(&pool->lock);
+
+		mutex_lock(&pool->reqq_lock);
+		if (!STAILQ_EMPTY(&pool->reqq)) {
+			STAILQ_FOREACH_SAFE(req, &pool->reqq, stailq, tmp) {
+				if (req->poolid != pool->poolid)
+					continue;
+
+				TRACE_BASE(DBG_INFO, "pool(%d) vb(%#llx) release, Try acquire vb for %s\n", pool->poolid,
+					vb->phy_addr, sys_get_modname(req->chn.mod_id));
+				STAILQ_REMOVE(&pool->reqq, req, vb_req, stailq);
+				bReq = true;
+				break;
+			}
+		}
+		mutex_unlock(&pool->reqq_lock);
+		if (bReq) {
+			result = req->fp(req->chn, req->data);
+			if (result) { // req->fp return fail
+				mutex_lock(&pool->reqq_lock);
+				STAILQ_INSERT_TAIL(&pool->reqq, req, stailq);
+				mutex_unlock(&pool->reqq_lock);
+			} else
+				kfree(req);
+		}
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vb_release_block);
+
+static vb_blk vb_phys_addr2handle_impl(int soc_idx, uint64_t phy_addr)
+{
+	struct vb_s *vb = NULL;
+
+	if (!_vb_hash_find(soc_idx, phy_addr, &vb)) {
+		TRACE_BASE(DBG_DEBUG, "Cannot find vb corresponding to phyAddr:%#llx\n", phy_addr);
+		return VB_INVALID_HANDLE;
+	} else
+		return (vb_blk)vb;
+}
+EXPORT_SYMBOL_GPL(vb_phys_addr2handle);
+
+uint64_t vb_handle2phys_addr(vb_blk blk)
+{
+	struct vb_s *vb = (struct vb_s *)blk;
+
+	if ((!blk) || (blk == VB_INVALID_HANDLE) || (vb->magic != VB_MAGIC))
+		return 0;
+	return vb->phy_addr;
+}
+EXPORT_SYMBOL_GPL(vb_handle2phys_addr);
+
+void *vb_handle2virt_addr(vb_blk blk)
+{
+	struct vb_s *vb = (struct vb_s *)blk;
+
+	if ((!blk) || (blk == VB_INVALID_HANDLE) || (vb->magic != VB_MAGIC))
+		return NULL;
+	return vb->vir_addr;
+}
+EXPORT_SYMBOL_GPL(vb_handle2virt_addr);
+
+vb_pool vb_handle2pool_id(vb_blk blk)
+{
+	struct vb_s *vb = (struct vb_s *)blk;
+
+	if ((!blk) || (blk == VB_INVALID_HANDLE) || (vb->magic != VB_MAGIC))
+		return VB_INVALID_POOLID;
+	return vb->poolid;
+}
+EXPORT_SYMBOL_GPL(vb_handle2pool_id);
+
+int32_t vb_create_instance(void)
+{
+	int i;
+
+	if (vb_max_pools < VB_MAX_COMM_POOLS) {
+		TRACE_BASE(DBG_ERR, "vb_max_pools is too small!\n");
+		return -EINVAL;
+	}
+
+	g_vb_ctx = vzalloc(sizeof(struct vb_pool_ctx) * vb_max_pools);
+	if (!g_vb_ctx) {
+		TRACE_BASE(DBG_ERR, "g_vb_ctx kzalloc fail!\n");
+		return -ENOMEM;
+	}
+	for (i = 0; i < MAX_NUM_SOPHON_SOC; i++)
+		hash_init(vb_hash[i]);
+	base_ion_hash_init();
+	TRACE_BASE(DBG_INFO, "vb_max_pools(%d) vb_pool_max_blk(%d)\n", vb_max_pools, vb_pool_max_blk);
+
+	return 0;
+}
+
+void vb_destroy_instance(void)
+{
+	if (g_vb_ctx) {
+		vfree(g_vb_ctx);
+		g_vb_ctx = NULL;
+	}
+}
+
+#ifdef PLATFORM_PCIE
+vb_blk vb_create_block(int soc_idx, uint64_t phy_addr, void *vir_addr, vb_pool pool_id, bool is_external)
+{
+	return vb_create_block_impl(soc_idx, phy_addr, vir_addr, pool_id, is_external);
+}
+vb_blk vb_get_block_with_id(int soc_idx, vb_pool pool_id, uint32_t blk_size, mod_id_e mod_id)
+{
+	return vb_get_block_with_id_impl(soc_idx, pool_id, blk_size, mod_id);
+}
+vb_blk vb_phys_addr2handle(int soc_idx, uint64_t phy_addr)
+{
+	return vb_phys_addr2handle_impl(soc_idx, phy_addr);
+}
+#else
+vb_blk vb_create_block(uint64_t phy_addr, void *vir_addr, vb_pool pool_id, bool is_external)
+{
+	return vb_create_block_impl(0, phy_addr, vir_addr, pool_id, is_external);
+}
+vb_blk vb_get_block_with_id(vb_pool pool_id, uint32_t blk_size, mod_id_e mod_id)
+{
+	return vb_get_block_with_id_impl(0, pool_id, blk_size, mod_id);
+}
+vb_blk vb_phys_addr2handle(uint64_t phy_addr)
+{
+	return vb_phys_addr2handle_impl(0, phy_addr);
+}
+
+static bool _is_comm_vb_released(void)
+{
+	uint32_t i;
+
+	for (i = 0; i < VB_MAX_COMM_POOLS; ++i) {
+		if (is_pool_inited(i)) {
+			if (FIFO_CAPACITY(&g_vb_ctx[i].freelist) != FIFO_SIZE(&g_vb_ctx[i].freelist)) {
+				TRACE_BASE(DBG_INFO, "pool(%d) blk has not been all released yet\n", i);
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static int32_t _vb_set_config(struct vb_cfg *vb_cfg)
+{
+	int i;
+
+	if (vb_cfg->comm_pool_cnt > VB_COMM_POOL_MAX_CNT) {
+		TRACE_BASE(DBG_ERR, "Invalid comm_pool_cnt(%d)\n", vb_cfg->comm_pool_cnt);
+		return ERR_VB_ILLEGAL_PARAM;
+	}
+
+	for (i = 0; i < vb_cfg->comm_pool_cnt; ++i) {
+		if (vb_cfg->comm_pool[i].blk_size == 0
+			|| vb_cfg->comm_pool[i].blk_cnt == 0
+			|| vb_cfg->comm_pool[i].blk_cnt > vb_pool_max_blk) {
+			TRACE_BASE(DBG_ERR, "Invalid pool cfg, pool(%d), blk_size(%d), blk_cnt(%d)\n",
+				i, vb_cfg->comm_pool[i].blk_size,
+				vb_cfg->comm_pool[i].blk_cnt);
+			return ERR_VB_ILLEGAL_PARAM;
+		}
+	}
+	g_vb_config = *vb_cfg;
+
+	return 0;
 }
 
 static int32_t _vb_create_pool(struct vb_pool_cfg *config, bool is_comm)
@@ -285,7 +663,7 @@ static int32_t _vb_create_pool(struct vb_pool_cfg *config, bool is_comm)
 		p->external = false;
 		FIFO_PUSH(&pool_ctx->freelist, p);
 		mutex_lock(&g_hash_lock);
-		hash_add(vb_hash, &p->node, p->phy_addr);
+		hash_add(vb_hash[0], &p->node, p->phy_addr);
 		mutex_unlock(&g_hash_lock);
 	}
 	mutex_unlock(&pool_ctx->lock);
@@ -335,7 +713,7 @@ static int32_t _vb_create_ex_pool(struct vb_pool_ex_cfg *config)
 		p->buf.phy_addr[2] = config->addr_p[i][2];
 		FIFO_PUSH(&pool_ctx->freelist, p);
 		mutex_lock(&g_hash_lock);
-		hash_add(vb_hash, &p->node, p->phy_addr);
+		hash_add(vb_hash[0], &p->node, p->phy_addr);
 		mutex_unlock(&g_hash_lock);
 	}
 	mutex_unlock(&pool_ctx->lock);
@@ -360,7 +738,7 @@ static int32_t _vb_destroy_pool(vb_pool poolid)
 	mutex_lock(&pool_ctx->lock);
 	while (!FIFO_EMPTY(&pool_ctx->freelist)) {
 		FIFO_POP(&pool_ctx->freelist, &vb);
-		_vb_hash_del(vb->phy_addr);
+		_vb_hash_del(vb->soc_idx, vb->phy_addr);
 		vfree(vb);
 	}
 	FIFO_EXIT(&pool_ctx->freelist);
@@ -444,82 +822,6 @@ static int32_t _vb_exit(void)
 	return 0;
 }
 
-vb_pool find_vb_pool(uint32_t blk_size)
-{
-	vb_pool poolid = VB_INVALID_POOLID;
-	int i;
-
-	for (i = 0; i < VB_COMM_POOL_MAX_CNT; ++i) {
-		if (!is_pool_inited(i))
-			continue;
-		if (g_vb_ctx[i].ownerid != POOL_OWNER_COMMON)
-			continue;
-		if (g_vb_ctx[i].free_blk_cnt == 0)
-			continue;
-		if (blk_size > g_vb_ctx[i].blk_size)
-			continue;
-		if ((poolid == VB_INVALID_POOLID)
-			|| (g_vb_ctx[poolid].blk_size > g_vb_ctx[i].blk_size))
-			poolid = i;
-	}
-	return poolid;
-}
-EXPORT_SYMBOL_GPL(find_vb_pool);
-
-static vb_blk _vb_get_block_static(uint32_t blk_size)
-{
-	int32_t ret = 0;
-	uint64_t phy_addr = 0;
-	void *ion_v = NULL;
-
-	//allocate with ion
-	ret = base_ion_alloc(&phy_addr, &ion_v, "static_pool", blk_size, true);
-	if (ret) {
-		TRACE_BASE(DBG_ERR, "base_ion_alloc fail! ret(%d)\n", ret);
-		return VB_INVALID_HANDLE;
-	}
-
-	return vb_create_block(phy_addr, ion_v, VB_STATIC_POOLID, false);
-}
-
-/* _vb_get_block: acquice a vb_blk with specific size from pool.
- *
- * @param pool: the pool to acquice blk.
- * @param blk_size: the size of vb_blk to acquire.
- * @param modId: the Id of mod which acquire this blk
- * @return: the vb_blk if available. otherwise, VB_INVALID_HANDLE.
- */
-static vb_blk _vb_get_block(struct vb_pool_ctx *pool_ctx, u32 blk_size, mod_id_e mod_id)
-{
-	struct vb_s *p;
-
-	if (blk_size > pool_ctx->blk_size) {
-		TRACE_BASE(DBG_ERR, "PoolID(%#x) blksize(%d) > pool's(%d).\n"
-			, pool_ctx->poolid, blk_size, pool_ctx->blk_size);
-		return VB_INVALID_HANDLE;
-	}
-
-	mutex_lock(&pool_ctx->lock);
-	if (FIFO_EMPTY(&pool_ctx->freelist)) {
-		TRACE_BASE(DBG_INFO, "vb_pool owner(%#x) poolid(%#x) pool is empty.\n",
-			pool_ctx->ownerid, pool_ctx->poolid);
-		mutex_unlock(&pool_ctx->lock);
-		vb_print_pool(pool_ctx->poolid);
-		return VB_INVALID_HANDLE;
-	}
-
-	FIFO_POP(&pool_ctx->freelist, &p);
-	pool_ctx->free_blk_cnt--;
-	pool_ctx->min_free_blk_cnt =
-		(pool_ctx->free_blk_cnt < pool_ctx->min_free_blk_cnt) ?
-		pool_ctx->free_blk_cnt : pool_ctx->min_free_blk_cnt;
-	atomic_set(&p->usr_cnt, 1);
-	atomic_long_set(&p->mod_ids, BIT(mod_id));
-	mutex_unlock(&pool_ctx->lock);
-	TRACE_BASE(DBG_DEBUG, "Mod(%s) phy-addr(%#llx).\n", sys_get_modname(mod_id), p->phy_addr);
-	return (vb_blk)p;
-}
-
 static int32_t _vb_get_blk_info(struct vb_blk_info *blk_info)
 {
 	vb_blk blk = (vb_blk)blk_info->blk;
@@ -566,20 +868,6 @@ int32_t vb_get_pool_info(struct vb_pool_ctx **pool_info, uint32_t *max_pool, uin
 	*max_blk = vb_pool_max_blk;
 
 	return 0;
-}
-
-void vb_cleanup(void)
-{
-	mutex_lock(&g_lock);
-	if (atomic_read(&ref_count) == 0) {
-		TRACE_BASE(DBG_INFO, "vb has already exited\n");
-		mutex_unlock(&g_lock);
-		return;
-	}
-	_vb_cleanup();
-	atomic_set(&ref_count, 0);
-	mutex_unlock(&g_lock);
-	TRACE_BASE(DBG_INFO, "vb_cleanup done\n");
 }
 
 int32_t vb_get_config(struct vb_cfg *vb_config)
@@ -676,217 +964,6 @@ int32_t vb_destroy_pool(vb_pool pool_id)
 	return _vb_destroy_pool(pool_id);
 }
 EXPORT_SYMBOL_GPL(vb_destroy_pool);
-
-/* vb_create_block: create a vb blk per phy-addr given.
- *
- * @param phy_addr: phy-address of the buffer for this new vb.
- * @param vir_addr: virtual-address of the buffer for this new vb.
- * @param pool_id: the pool of the vb belonging.
- * @param is_external: if the buffer is not allocated by mmf
- */
-vb_blk vb_create_block(uint64_t phy_addr, void *vir_addr, vb_pool pool_id, bool is_external)
-{
-	struct vb_s *p = NULL;
-
-	/* One-shot blocks: VB_STATIC_POOLID means the memory is framework-allocated
-	 * (ion) and must be ion-freed on release; VB_EXTERNAL_POOLID means the memory
-	 * is foreign and must NOT be ion-freed. The two fields must agree, otherwise
-	 * the release path cannot tell whose memory it is. */
-	if ((pool_id == VB_STATIC_POOLID && is_external) ||
-	    (pool_id == VB_EXTERNAL_POOLID && !is_external)) {
-		TRACE_BASE(DBG_ERR, "invalid pool_id(%d) external(%d) combo, addr(%#llx)\n",
-			pool_id, is_external, phy_addr);
-		return VB_INVALID_HANDLE;
-	}
-
-	p = vmalloc(sizeof(*p));
-	if (!p) {
-		TRACE_BASE(DBG_ERR, "vmalloc failed.\n");
-		return VB_INVALID_HANDLE;
-	}
-
-	p->phy_addr = phy_addr;
-	p->vir_addr = vir_addr;
-	p->poolid = pool_id;
-	atomic_set(&p->usr_cnt, 1);
-	p->magic = VB_MAGIC;
-	atomic_long_set(&p->mod_ids, 0);
-	p->external = is_external;
-	mutex_lock(&g_hash_lock);
-	hash_add(vb_hash, &p->node, p->phy_addr);
-	mutex_unlock(&g_hash_lock);
-
-	return (vb_blk)p;
-}
-EXPORT_SYMBOL_GPL(vb_create_block);
-
-vb_blk vb_get_block_with_id(vb_pool pool_id, uint32_t blk_size, mod_id_e mod_id)
-{
-	vb_blk blk = VB_INVALID_HANDLE;
-
-	mutex_lock(&g_get_vb_lock);
-	// common pool
-	if (pool_id == VB_INVALID_POOLID) {
-		pool_id = find_vb_pool(blk_size);
-		if (pool_id == VB_INVALID_POOLID) {
-			TRACE_BASE(DBG_ERR, "No valid pool for size(%d).\n", blk_size);
-			goto get_vb_done;
-		}
-	} else if (pool_id == VB_STATIC_POOLID) {
-		blk = _vb_get_block_static(blk_size);		//need not mapping pool, allocate vb block directly
-		goto get_vb_done;
-	} else if (pool_id >= vb_max_pools) {
-		TRACE_BASE(DBG_ERR, " invalid VB Pool(%d)\n", pool_id);
-		goto get_vb_done;
-	} else {
-		if (!is_pool_inited(pool_id)) {
-			TRACE_BASE(DBG_ERR, "vb_pool(%d) isn't init yet.\n", pool_id);
-			goto get_vb_done;
-		}
-
-		if (blk_size > g_vb_ctx[pool_id].blk_size) {
-			TRACE_BASE(DBG_ERR, "required size(%d) > pool(%d)'s blk-size(%d).\n", blk_size, pool_id,
-					 g_vb_ctx[pool_id].blk_size);
-			goto get_vb_done;
-		}
-	}
-	blk = _vb_get_block(&g_vb_ctx[pool_id], blk_size, mod_id);
-
-get_vb_done:
-	mutex_unlock(&g_get_vb_lock);
-	return blk;
-}
-EXPORT_SYMBOL_GPL(vb_get_block_with_id);
-
-int32_t vb_release_block(vb_blk blk)
-{
-	struct vb_s *vb = (struct vb_s *)blk;
-	struct vb_s *vb_tmp;
-	struct vb_pool_ctx *pool;
-	int cnt;
-	int32_t result;
-	bool bReq = false;
-	struct vb_req *req, *tmp;
-
-	CHECK_VB_HANDLE_NULL(vb);
-	CHECK_VB_HANDLE_VALID(vb);
-	CHECK_VB_POOL_VALID_WEAK(vb->poolid);
-
-	cnt = atomic_sub_return(1, &vb->usr_cnt);
-	if (cnt <= 0) {
-		TRACE_BASE(DBG_DEBUG, "%p phy-addr(%#llx) release.\n",
-			__builtin_return_address(0), vb->phy_addr);
-
-		if ((vb->poolid == VB_EXTERNAL_POOLID) && vb->external) {
-			TRACE_BASE(DBG_DEBUG, "external buffer phy-addr(%#llx) release.\n", vb->phy_addr);
-			_vb_hash_del(vb->phy_addr);
-			vfree(vb);
-			return 0;
-		}
-
-		//free VB_STATIC_POOLID
-		if (vb->poolid == VB_STATIC_POOLID) {
-			int32_t ret = 0;
-
-			ret = base_ion_free(vb->phy_addr);
-			_vb_hash_del(vb->phy_addr);
-			vfree(vb);
-			return ret;
-		}
-
-		if (cnt < 0) {
-			int i = 0;
-			TRACE_BASE(DBG_WARN, "vb->phy_addr(%#llx) usr_cnt is zero.\n", vb->phy_addr);
-			pool = &g_vb_ctx[vb->poolid];
-			mutex_lock(&pool->lock);
-			FIFO_FOREACH(vb_tmp, &pool->freelist, i) {
-				if (vb_tmp->phy_addr == vb->phy_addr) {
-					mutex_unlock(&pool->lock);
-					atomic_set(&vb->usr_cnt, 0);
-					return 0;
-				}
-			}
-			mutex_unlock(&pool->lock);
-		}
-
-		pool = &g_vb_ctx[vb->poolid];
-		mutex_lock(&pool->lock);
-		memset(&vb->buf, 0, sizeof(vb->buf));
-		atomic_set(&vb->usr_cnt, 0);
-		atomic_long_set(&vb->mod_ids, 0);
-		FIFO_PUSH(&pool->freelist, vb);
-		++pool->free_blk_cnt;
-		mutex_unlock(&pool->lock);
-
-		mutex_lock(&pool->reqq_lock);
-		if (!STAILQ_EMPTY(&pool->reqq)) {
-			STAILQ_FOREACH_SAFE(req, &pool->reqq, stailq, tmp) {
-				if (req->poolid != pool->poolid)
-					continue;
-
-				TRACE_BASE(DBG_INFO, "pool(%d) vb(%#llx) release, Try acquire vb for %s\n", pool->poolid,
-					vb->phy_addr, sys_get_modname(req->chn.mod_id));
-				STAILQ_REMOVE(&pool->reqq, req, vb_req, stailq);
-				bReq = true;
-				break;
-			}
-		}
-		mutex_unlock(&pool->reqq_lock);
-		if (bReq) {
-			result = req->fp(req->chn, req->data);
-			if (result) { // req->fp return fail
-				mutex_lock(&pool->reqq_lock);
-				STAILQ_INSERT_TAIL(&pool->reqq, req, stailq);
-				mutex_unlock(&pool->reqq_lock);
-			} else
-				kfree(req);
-		}
-	}
-	return 0;
-}
-EXPORT_SYMBOL_GPL(vb_release_block);
-
-vb_blk vb_phys_addr2handle(uint64_t phy_addr)
-{
-	struct vb_s *vb = NULL;
-
-	if (!_vb_hash_find(phy_addr, &vb)) {
-		TRACE_BASE(DBG_DEBUG, "Cannot find vb corresponding to phyAddr:%#llx\n", phy_addr);
-		return VB_INVALID_HANDLE;
-	} else
-		return (vb_blk)vb;
-}
-EXPORT_SYMBOL_GPL(vb_phys_addr2handle);
-
-uint64_t vb_handle2phys_addr(vb_blk blk)
-{
-	struct vb_s *vb = (struct vb_s *)blk;
-
-	if ((!blk) || (blk == VB_INVALID_HANDLE) || (vb->magic != VB_MAGIC))
-		return 0;
-	return vb->phy_addr;
-}
-EXPORT_SYMBOL_GPL(vb_handle2phys_addr);
-
-void *vb_handle2virt_addr(vb_blk blk)
-{
-	struct vb_s *vb = (struct vb_s *)blk;
-
-	if ((!blk) || (blk == VB_INVALID_HANDLE) || (vb->magic != VB_MAGIC))
-		return NULL;
-	return vb->vir_addr;
-}
-EXPORT_SYMBOL_GPL(vb_handle2virt_addr);
-
-vb_pool vb_handle2pool_id(vb_blk blk)
-{
-	struct vb_s *vb = (struct vb_s *)blk;
-
-	if ((!blk) || (blk == VB_INVALID_HANDLE) || (vb->magic != VB_MAGIC))
-		return VB_INVALID_POOLID;
-	return vb->poolid;
-}
-EXPORT_SYMBOL_GPL(vb_handle2pool_id);
 
 int32_t vb_inquire_user_cnt(vb_blk blk, uint32_t *cnt)
 {
@@ -1181,32 +1258,8 @@ long vb_ctrl(unsigned long arg)
 	return ret;
 }
 
-int32_t vb_create_instance(void)
-{
-	if (vb_max_pools < VB_MAX_COMM_POOLS) {
-		TRACE_BASE(DBG_ERR, "vb_max_pools is too small!\n");
-		return -EINVAL;
-	}
-
-	g_vb_ctx = vzalloc(sizeof(struct vb_pool_ctx) * vb_max_pools);
-	if (!g_vb_ctx) {
-		TRACE_BASE(DBG_ERR, "g_vb_ctx kzalloc fail!\n");
-		return -ENOMEM;
-	}
-	TRACE_BASE(DBG_INFO, "vb_max_pools(%d) vb_pool_max_blk(%d)\n", vb_max_pools, vb_pool_max_blk);
-
-	return 0;
-}
-
-void vb_destroy_instance(void)
-{
-	if (g_vb_ctx) {
-		vfree(g_vb_ctx);
-		g_vb_ctx = NULL;
-	}
-}
-
 void vb_release(void)
 {
 	_vb_exit();
 }
+#endif

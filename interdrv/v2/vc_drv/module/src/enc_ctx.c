@@ -522,6 +522,7 @@ static int vid_enc_open(void *handle, void *pchnctx)
 #ifdef MEDIA_V3
     pInitEncCfg->mmuMode = pChnAttr->stVencAttr.u32MmuMode;
 #endif
+    pInitEncCfg->socIdx = pChnAttr->stVencAttr.u8SocIdx;
 
     pEncCtx->ext.vid.pHandle = internal_venc_open(pInitEncCfg);
     if (!pEncCtx->ext.vid.pHandle) {

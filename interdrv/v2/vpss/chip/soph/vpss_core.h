@@ -4,16 +4,16 @@
 #include <linux/kernel.h>
 #include <linux/interrupt.h>
 #include <linux/version.h>
-#include <linux/pm_qos.h>
 #include <linux/miscdevice.h>
+#include <linux/semaphore.h>
 
-#include <linux/iommu.h>
 #include "base_ctx.h"
 #include <linux/defines.h>
 #include <linux/vpss_uapi.h>
 
 #include "scaler.h"
-#include "vpss_common.h"
+
+extern struct vpss_device *g_vpss_dev;
 
 #include <vpss_cb.h>
 
@@ -24,7 +24,6 @@
 #define INTR_IMG_IN (1 << 0)
 #define INTR_SC     (1 << 1)
 
-
 #if 0
 #define VIP_CLK_RATIO_MASK(CLK_NAME) VIP_SYS_REG_CK_COEF_##CLK_NAME##_MASK
 #define VIP_CLK_RATIO_OFFSET(CLK_NAME) VIP_SYS_REG_CK_COEF_##CLK_NAME##_OFFSET
@@ -34,20 +33,6 @@
 		RATIO << VIP_CLK_RATIO_OFFSET(CLK_NAME))
 #endif
 
-enum vpss_dev_type {
-	VPSS_DEV_V0 = 0,
-	VPSS_DEV_V1,
-	VPSS_DEV_V2,
-	VPSS_DEV_V3,
-	VPSS_DEV_T0,
-	VPSS_DEV_T1,
-	VPSS_DEV_T2,
-	VPSS_DEV_T3,
-	VPSS_DEV_D0,
-	VPSS_DEV_D1,
-	VPSS_DEV_MAX,
-};
-
 enum vip_state {
 	VIP_IDLE,
 	VIP_RUNNING,
@@ -56,7 +41,7 @@ enum vip_state {
 };
 
 struct vpss_core {
-	enum vpss_dev_type vpss_type;
+	enum vpss_dev vpss_type;
 	unsigned int irq_num;
 	atomic_t state;
 	spinlock_t vpss_lock;
@@ -90,7 +75,17 @@ struct vpss_device {
 	struct miscdevice miscdev;
 	spinlock_t lock;
 	struct vpss_core vpss_cores[VPSS_MAX];
+	struct semaphore g_vpss_core_sem;
+	struct scaler *scaler;
+	void *hal;
+	void *bmdi;
+	struct timer_list vpss_timer;
 };
+
+void vpss_hw_late_init(struct scaler *s);
+irqreturn_t vpss_isr(int irq, void *data);
+void vpss_dev_init(struct vpss_device *dev);
+void vpss_dev_deinit(struct vpss_device *dev);
 
 unsigned long vpss_dmabuf_fd_to_paddr(int dmabuf_fd);
 

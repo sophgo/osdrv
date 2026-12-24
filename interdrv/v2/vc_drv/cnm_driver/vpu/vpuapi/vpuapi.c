@@ -3637,14 +3637,23 @@ PhysicalAddress VPU_MapToAddr40Bit(int coreIdx, unsigned int Addr)
 }
 
 static int instance_count [MAX_NUM_VPU_CORE] = {0};
-int VPU_DecRequestCore(void)
+int VPU_DecRequestCore(int soc_idx)
 {
     int i;
-    int core_idx;
+    int core_idx = -1;
     int min_instance = MAX_NUM_INSTANCE;
+    int start_core_idx;
+    int end_core_idx;
+
+    /* instance_count[] has one entry per core: never index past it */
+    if (soc_idx < 0 || (soc_idx + 1) * MAX_NUM_VPU_CORE_CHIP > MAX_NUM_VPU_CORE)
+        return -1;
+
+    start_core_idx = soc_idx * MAX_NUM_VPU_CORE_CHIP + 1;
+    end_core_idx = (soc_idx + 1) * MAX_NUM_VPU_CORE_CHIP;
 
     mutex_lock(&__vdi_init_mutex);
-    for (i=1; i<MAX_NUM_VPU_CORE; i++) {
+    for (i=start_core_idx; i<end_core_idx; i++) {
         if (instance_count[i] <= min_instance) {
             min_instance = instance_count[i];
             core_idx = i;

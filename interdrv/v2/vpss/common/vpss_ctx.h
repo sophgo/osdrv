@@ -10,7 +10,6 @@
 #include <linux/comm_gdc.h>
 #include <linux/comm_region.h>
 #include <base_ctx.h>
-#include "base_ctx.h"
 #include "vpss_hal.h"
 
 #define VPSS_ONLINE_JOB_NUM 2

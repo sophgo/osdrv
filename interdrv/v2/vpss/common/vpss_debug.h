@@ -1,8 +1,7 @@
 #ifndef _VPSS_DEBUG_H_
 #define _VPSS_DEBUG_H_
 
-#include <linux/debugfs.h>
-#include <linux/version.h>
+#include <linux/types.h>
 
 extern u32 vpss_log_lv;
 
@@ -31,6 +30,5 @@ extern u32 vpss_log_lv;
 #else
 #define TRACE_VPSS(level, fmt, ...)
 #endif
-
 
 #endif /* _VPSS_DEBUG_H_ */

@@ -10,7 +10,6 @@
 #include "base_ctx.h"
 #include <linux/vpss_uapi.h>
 #include <vpss_ctx.h>
-#include <base_ctx.h>
 #include <base_cb.h>
 #include <ldc_cb.h>
 #include "vpss_debug.h"
@@ -93,7 +92,7 @@ signed int vpss_stitch(u32 chn_num, vpss_stitch_chn_attr_s *input,
 signed int vpss_set_mod_param(const vpss_mod_param_s *mod_param);
 signed int vpss_get_mod_param(vpss_mod_param_s *mod_param);
 
-signed int vpss_bm_send_frame(bm_vpss_cfg *vpss_cfg);
+signed int vpss_bm_send_frame(struct vpss_device *dev, bm_vpss_cfg *vpss_cfg);
 vb_blk vb_create_block_vpss(struct vb_s *p, uint64_t phy_addr, void *vir_addr, vb_pool vb_pool, bool is_external);
 
 /* INTERNAL */
